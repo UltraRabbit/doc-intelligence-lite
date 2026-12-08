@@ -22,10 +22,23 @@ as more complex for zero patient-PII gain; if a title-bearing name ever appears
 in free text, the LLM channel (``PII_LLM=1``) covers it at eval time. Patient
 PII — registry span types NAME/DOB/ID_NO/MRN/PHONE/EMAIL/ADDRESS — stays
 redacted exactly as before.
-- **LLM channel** — ``PiiLlmClient`` over free-text (notes / procedure
-  descriptions), catching variants the rules miss. ``HttpPiiLlmClient`` posts
-  to an OpenAI-compatible endpoint (temperature 0) and parses the response
-  defensively; ``MockPiiLlmClient`` serves tests.
+- **LLM channel** — ``PiiLlmClient`` over the FULL document text (structured
+  fields AND free text), catching variants the rules miss. ``HttpPiiLlmClient``
+  posts to an OpenAI-compatible endpoint (temperature 0), retries bounded
+  transport/malformed failures, and parses the response defensively;
+  ``MockPiiLlmClient`` serves tests. The prompt marks provider/facility/
+  organization names as BUSINESS DATA (M4.5) so the channel does not redact
+  extraction targets.
+- **Registry-guided final pass (M5)** — ``apply_registry_guard`` deterministically
+  redacts every remaining occurrence of a KNOWN registry value. The two
+  channels above are probabilistic (the LLM can miss a value on a given call);
+  this pass closes the gap for the values the pipeline KNOWS about and is what
+  makes the §4.5 zero-leak acceptance line deterministic. On the synthetic
+  datagen corpus the ``pii_registry`` stands in for the insurer's member/claims
+  records — in production the same lookup would hit the claims system, not the
+  generator's ground truth. Channel-level hit counts (rule / llm /
+  registry_guard) stay visible in the report so the probabilistic channels'
+  real-world value remains measurable.
 
 Matching is whitespace-insensitive: PDF line wrapping splits values across
 lines, so both channels match against a whitespace-normalized view of the text
@@ -40,6 +53,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -301,6 +315,11 @@ Return ONLY a JSON object, no prose, no code fences:
 Rules:
 - "value" must appear EXACTLY (character-for-character) in the text.
 - Use one of the types: NAME, DOB, ID_NO, MRN, PHONE, EMAIL, ADDRESS.
+- Report the PERSONAL data of patients/members/subscribers ONLY — including
+  personal names, DOBs and IDs mentioned inside free-text notes.
+- Provider, physician, facility, clinic, hospital and organization names are
+  BUSINESS DATA, not PII (M4.5 policy): do NOT report them, even when titled
+  (Dr./NP/PA) or written next to an organization name.
 - If there is no PII, return {{"items": []}}.
 
 TEXT:
@@ -313,8 +332,12 @@ TEXT:
 class HttpPiiLlmClient:
     """Real LLM channel: OpenAI-compatible ``/chat/completions``, temperature 0.
 
-    The response is parsed defensively: any malformed JSON / unexpected shape /
-    transport error yields an EMPTY span list (the rule channel still ran; the
+    Bounded resilience (M5): transport failures and malformed replies are
+    retried up to ``max_attempts`` times with a short backoff — a transient
+    endpoint hiccup must not silently drop a document's LLM channel and leak
+    its PII. A VALID reply (including a legitimately empty ``{"items": []}``)
+    is never retried. After the attempts are exhausted the failure degrades to
+    an EMPTY span list (the rule channel + registry guard still ran; the
     zero-leak assertion is the enforcement primitive, never this client).
     """
 
@@ -325,11 +348,15 @@ class HttpPiiLlmClient:
         api_key: str = "",
         timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
+        max_attempts: int = 3,
+        retry_backoff_s: float = 0.5,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        self.max_attempts = max(1, max_attempts)
+        self.retry_backoff_s = retry_backoff_s
         self._transport = transport
 
     def find_pii(self, text: str) -> list[LlmSpan]:
@@ -346,14 +373,27 @@ class HttpPiiLlmClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         url = f"{self.base_url}/chat/completions"
-        try:
-            with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
-                resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-        except Exception:
-            return []  # defensive: LLM channel failure must never crash the pipeline
-        return _parse_llm_response(content)
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
+                    resp = client.post(url, json=payload, headers=headers)
+                resp.raise_for_status()
+                content = resp.json()["choices"][0]["message"]["content"]
+            except Exception:
+                # transport/endpoint failure — retryable, bounded
+                if attempt < self.max_attempts:
+                    time.sleep(self.retry_backoff_s)
+                    continue
+                return []  # defensive: LLM channel failure must never crash the pipeline
+            spans = _parse_llm_response_strict(content)
+            if spans is not None:
+                return spans
+            # malformed reply (no parseable items list) — retryable, bounded
+            if attempt < self.max_attempts:
+                time.sleep(self.retry_backoff_s)
+                continue
+            return []
+        return []  # unreachable; keeps the return type total
 
 
 class MockPiiLlmClient:
@@ -389,8 +429,22 @@ class MockPiiLlmClient:
 
 def _parse_llm_response(content: object) -> list[LlmSpan]:
     """Defensively parse an LLM reply into spans; anything wrong → []."""
+    spans = _parse_llm_response_strict(content)
+    return spans if spans is not None else []
+
+
+def _parse_llm_response_strict(content: object) -> list[LlmSpan] | None:
+    """Parse an LLM reply, distinguishing the two empty outcomes:
+
+    - ``None`` — content is NOT a parseable items list (malformed JSON / wrong
+      shape / empty string). Retryable: the model may produce valid JSON next
+      call.
+    - a list (possibly EMPTY) — a valid reply. An empty list from a valid
+      ``{"items": []}`` is a real "no PII found" answer and must NOT be
+      retried (otherwise every clean document costs 2-3 calls).
+    """
     if not isinstance(content, str) or not content.strip():
-        return []
+        return None
     raw = content.strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
@@ -402,10 +456,10 @@ def _parse_llm_response(content: object) -> list[LlmSpan]:
     try:
         data = json.loads(raw)
     except (json.JSONDecodeError, ValueError):
-        return []
+        return None
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        return []
+        return None
     spans: list[LlmSpan] = []
     for item in items:
         if not isinstance(item, dict):
@@ -439,7 +493,7 @@ class RedactionResult:
 
         Contains NO PII values — safe to store and to surface in the review UI.
         """
-        by_channel: dict[str, int] = {"rule": 0, "llm": 0}
+        by_channel: dict[str, int] = {"rule": 0, "llm": 0, "registry_guard": 0}
         by_span_type: dict[str, int] = {}
         for hit in self.hits:
             by_channel[hit.channel] = by_channel.get(hit.channel, 0) + 1
@@ -460,13 +514,20 @@ class RedactionResult:
 def redact_text(
     text: str,
     llm_client: PiiLlmClient | None = None,
+    registry_values: Iterable[str | tuple[str, str]] = (),
 ) -> RedactionResult:
-    """Dual-channel redaction, merged as a UNION (either channel → redact).
+    """Dual-channel redaction, merged as a UNION (either channel → redact),
+    followed by the optional registry-guided final pass.
 
-    Rule channel runs first; the LLM channel then runs over the rule-redacted
-    text (so tokens are not re-matched) and each reported value is redacted at
-    every whitespace-insensitive occurrence. Values the LLM reports that are
-    not present are recorded as unmatched (reported, never fatal).
+    Rule channel runs first; the LLM channel then runs over the FULL text and
+    each reported value is redacted at every whitespace-insensitive occurrence
+    (case-insensitive). Values the LLM reports that are not present are
+    recorded as unmatched (reported, never fatal).
+
+    ``registry_values`` (``pii_registry`` rows as ``(span_type, value)`` or
+    bare values): when supplied, ``apply_registry_guard`` deterministically
+    redacts every REMAINING occurrence of a known value after the two
+    probabilistic channels — the M5 zero-leak guarantee (see module docstring).
     """
     redacted, rule_hits = apply_rule_channel(text)
 
@@ -491,6 +552,12 @@ def redact_text(
         resolved_llm = _resolve_overlaps(llm_hits)
         redacted = _apply_hits(redacted, resolved_llm)
         all_hits.extend(resolved_llm)
+
+    guard_hits: list[_NormMatch] = []
+    if registry_values:
+        redacted, guard_hits = apply_registry_guard(redacted, registry_values)
+        all_hits.extend(guard_hits)
+
     return RedactionResult(
         redacted_text=redacted,
         hits=all_hits,
@@ -498,24 +565,58 @@ def redact_text(
     )
 
 
-def _find_llm_value(text: str, value: str, span_type: str) -> list[_NormMatch]:
-    """All whitespace-insensitive occurrences of a literal ``value`` in ``text``."""
+def apply_registry_guard(
+    text: str,
+    registry_values: Iterable[str | tuple[str, str]],
+) -> tuple[str, list[_NormMatch]]:
+    """Registry-guided FINAL pass (M5): deterministically redact every remaining
+    occurrence of a KNOWN PII value (whitespace- and case-insensitive literal
+    match, same matcher as the LLM channel and the zero-leak assertion).
+
+    The rule + LLM channels are probabilistic; this pass closes the gap for the
+    values the pipeline KNOWS about (the document's ``pii_registry`` rows), so
+    the §4.5 zero-leak acceptance line holds deterministically. Hits are
+    reported under channel ``registry_guard`` — kept separate from rule/llm so
+    the probabilistic channels' value stays measurable.
+    """
+    hits: list[_NormMatch] = []
+    for item in registry_values:
+        if isinstance(item, tuple):
+            span_type, value = item[0], item[1]
+        elif isinstance(item, dict):
+            span_type, value = item.get("span_type", ""), item.get("value", "")
+        else:
+            span_type, value = "", item
+        if not isinstance(value, str) or not value.strip():
+            continue
+        hits.extend(_find_llm_value(text, value, span_type, channel="registry_guard"))
+    resolved = _resolve_overlaps(hits)
+    return _apply_hits(text, resolved), resolved
+
+
+def _find_llm_value(
+    text: str, value: str, span_type: str, channel: str = "llm"
+) -> list[_NormMatch]:
+    """All whitespace-insensitive, case-insensitive occurrences of a literal
+    ``value`` in ``text`` (shared by the LLM channel and the registry guard)."""
     normalized, index_map = _normalize(text)
     target = _normalize(value)[0]
     if not target:
         return []
+    folded_text = normalized.casefold()
+    folded_target = target.casefold()
     hits: list[_NormMatch] = []
     start = 0
     while True:
-        idx = normalized.find(target, start)
+        idx = folded_text.find(folded_target, start)
         if idx < 0:
             return hits
         o_start, o_end = _orig_span(index_map, idx, idx + len(target))
         hits.append(
             _NormMatch(
                 span_type=canonical_span_type(span_type) or "NAME",
-                pattern="llm_value",
-                channel="llm",
+                pattern=f"{channel}_value",
+                channel=channel,
                 value=text[o_start:o_end],
                 start=o_start,
                 end=o_end,

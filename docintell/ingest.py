@@ -4,7 +4,9 @@ Processes documents with ``parse_status='pending'``:
 
     parse (pymupdf / VLM OCR with graceful degradation)
       → PII redaction (rule channel always; LLM channel via --llm / PII_LLM=1,
-        default OFF so local runs need no endpoint)
+        default OFF so local runs need no endpoint; registry-guided final pass
+        always — deterministic zero-leak guarantee for the document's known
+        registered values, M5 / DESIGN.md §4.5)
       → persist raw + redacted text + redaction report (``doc_text`` table)
       → update ``documents.parse_status`` ('parsed' | 'parse_error' + reason)
 
@@ -58,7 +60,7 @@ def run_ingest(
         "redaction": {
             "docs": 0,
             "total_hits": 0,
-            "by_channel": {"rule": 0, "llm": 0},
+            "by_channel": {"rule": 0, "llm": 0, "registry_guard": 0},
             "by_span_type": {},
             "llm_values_unmatched": 0,
         },
@@ -77,8 +79,20 @@ def run_ingest(
             reasons[result.reason] = reasons.get(result.reason, 0) + 1
             continue
 
-        redaction = pii.redact_text(result.text, llm_client=pii_llm_client)
-        report = redaction.report(channels={"rule": True, "llm": pii_llm_client is not None})
+        registry_values = [
+            (r["span_type"], r["value"])
+            for r in store.get_pii_registry_for_doc(conn, row["doc_id"])
+        ]
+        redaction = pii.redact_text(
+            result.text, llm_client=pii_llm_client, registry_values=registry_values
+        )
+        report = redaction.report(
+            channels={
+                "rule": True,
+                "llm": pii_llm_client is not None,
+                "registry_guard": bool(registry_values),
+            }
+        )
         store.upsert_doc_text(
             conn,
             row["doc_id"],
@@ -118,7 +132,9 @@ def run_redact_only(
 
     M5: ``doc_ids`` restricts the re-redaction to a subset (the ``--gold``
     flag passes the gold-manifest doc_ids) — e.g. closing the LLM-channel gap
-    for exactly the evaluation set without touching the other 210+ docs.
+    for exactly the evaluation set without touching the other 210+ docs. Each
+    doc's ``pii_registry`` rows feed the registry-guided final pass, so the
+    re-redaction closes the §4.5 zero-leak line deterministically.
     """
     rows = store.list_doc_text(conn, limit=limit, doc_type=doc_type)
     if doc_ids is not None:
@@ -129,14 +145,26 @@ def run_redact_only(
         "redaction": {
             "docs": 0,
             "total_hits": 0,
-            "by_channel": {"rule": 0, "llm": 0},
+            "by_channel": {"rule": 0, "llm": 0, "registry_guard": 0},
             "by_span_type": {},
             "llm_values_unmatched": 0,
         },
     }
     for row in rows:
-        redaction = pii.redact_text(row["raw_text"], llm_client=pii_llm_client)
-        report = redaction.report(channels={"rule": True, "llm": pii_llm_client is not None})
+        registry_values = [
+            (r["span_type"], r["value"])
+            for r in store.get_pii_registry_for_doc(conn, row["doc_id"])
+        ]
+        redaction = pii.redact_text(
+            row["raw_text"], llm_client=pii_llm_client, registry_values=registry_values
+        )
+        report = redaction.report(
+            channels={
+                "rule": True,
+                "llm": pii_llm_client is not None,
+                "registry_guard": bool(registry_values),
+            }
+        )
         store.upsert_doc_text(
             conn,
             row["doc_id"],

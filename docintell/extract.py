@@ -98,14 +98,16 @@ Normalization rules — apply BEFORE outputting:
 - Codes and identifiers (ICD-10, MRN, policy/receipt numbers) → uppercase,
   copied verbatim.
 - Personal data appears as typed tokens such as [NAME], [DOB], [ID-NO], [MRN];
-  keep the token itself as the field value.
+  keep the token itself as the field value (e.g. "patient_dob": "[DOB]").
+  A token means the field IS present (its value was redacted) — never output
+  null for it, even though a token like [DOB] cannot be normalized to ISO.
 
 Examples (illustrative; documents are redacted, so PII shows as tokens):
 EXAMPLE 1 input: "CLAIM FORM / Patient Name: [NAME] / Date of Birth: [DOB] /
   Policy Number: [ID-NO] / Claim Date: Sep 27, 2026 / Provider: Willow Creek
   Family Practice / Diagnosis: L30.9, R51.9 / Amount Claimed: $4,153.04"
 EXAMPLE 1 output: {"doc_type": "CLAIM_FORM", "fields": {"claim_id": null,
-  "policy_number": "[ID-NO]", "patient_name": "[NAME]", "patient_dob": null,
+  "policy_number": "[ID-NO]", "patient_name": "[NAME]", "patient_dob": "[DOB]",
   "claim_date": "2026-09-27", "provider_name": "Willow Creek Family Practice",
   "diagnosis_codes": ["L30.9", "R51.9"], "procedure_description": null,
   "amount_claimed": 4153.04}, "summary": "Claim form for a redacted patient at
@@ -127,7 +129,7 @@ EXAMPLE 3 input: "DIAGNOSIS SUMMARY / Patient: [NAME] / DOB: [DOB] /
   MRN: [MRN] / Diagnosis: E11.9 Type 2 diabetes mellitus without
   complications / Onset: May 3, 2026 / Provider: Lakeview Medical Group"
 EXAMPLE 3 output: {"doc_type": "DIAGNOSIS_SUMMARY", "fields": {"patient_name":
-  "[NAME]", "patient_dob": null, "mrn": "[MRN]", "diagnosis_code": "E11.9",
+  "[NAME]", "patient_dob": "[DOB]", "mrn": "[MRN]", "diagnosis_code": "E11.9",
   "diagnosis_text": "Type 2 diabetes mellitus without complications",
   "onset_date": "2026-05-03", "provider_name": "Lakeview Medical Group",
   "notes": null}, "summary": "Diagnosis summary recording type 2 diabetes

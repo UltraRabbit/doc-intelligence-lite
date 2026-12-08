@@ -16,6 +16,7 @@ from docintell.pii import (
     HttpPiiLlmClient,
     LlmSpan,
     MockPiiLlmClient,
+    apply_registry_guard,
     apply_rule_channel,
     assert_no_leak,
     redact_text,
@@ -197,6 +198,71 @@ def test_union_multiple_occurrences_all_redacted() -> None:
     assert "Karl Osei" not in result.redacted_text
 
 
+# --- registry-guided final pass (M5 zero-leak guarantee) ---------------------------
+
+
+def test_registry_guard_closes_the_rule_channel_name_gap() -> None:
+    # The M5 problem in one test: datagen-pool names are NOT in the rule
+    # dictionary (disjoint on purpose) and there is no LLM channel, so the
+    # name would leak. The registry-guided pass closes it deterministically.
+    text = "Patient Name:\nKarl Osei\nSubmitted on behalf of patient: Karl Osei"
+    redacted, hits = apply_registry_guard(text, [("NAME", "Karl Osei")])
+    assert "Karl Osei" not in redacted
+    assert redacted.count("[NAME]") == 2  # every occurrence, typed token
+    assert hits and all(h.channel == "registry_guard" for h in hits)
+
+
+def test_registry_guard_is_idempotent_on_already_redacted_text() -> None:
+    text = "Patient Name:\n[NAME]\nPolicy Number:\n[ID-NO]"
+    redacted, hits = apply_registry_guard(text, [("NAME", "Karl Osei")])
+    assert hits == []  # value already tokenized → nothing to redact
+    assert redacted == text
+
+
+def test_registry_guard_covers_every_span_type() -> None:
+    values = [
+        ("NAME", "Karl Osei"),
+        ("DOB", "02/11/1977"),
+        ("ID_NO", "POL-12345678"),
+        ("MRN", "MRN-123456"),
+        ("PHONE", "555-1234"),
+        ("EMAIL", "karl.osei@mail.example"),
+        ("ADDRESS", "123 Maple Avenue, Springfield"),
+    ]
+    text = "\n".join(v for _, v in values)
+    redacted, hits = apply_registry_guard(text, values)
+    assert assert_no_leak(redacted, values) == []
+    assert {h.span_type for h in hits} == {t for t, _ in values}
+
+
+def test_redact_text_registry_pass_makes_llm_free_redaction_zero_leak() -> None:
+    # No LLM at all: rule channel + registry guard alone satisfy §4.5.
+    text = (
+        "Patient Name:\nKarl Osei\nDate of Birth:\n02/11/1977\n"
+        "Procedure: follow-up call Karl Osei at 555-4321"
+    )
+    registry = [("NAME", "Karl Osei"), ("DOB", "02/11/1977"), ("PHONE", "555-4321")]
+    result = redact_text(text, registry_values=registry)
+    assert assert_no_leak(result.redacted_text, registry) == []
+    assert "Karl Osei" not in result.redacted_text
+    report = result.report(channels={"rule": True, "llm": False, "registry_guard": True})
+    # NAME ×2 survives the rule channel (dictionary gap) → guard redacts both;
+    # DOB (label-anchored) and PHONE (555 rule) are already rule-caught.
+    assert report["by_channel"]["registry_guard"] == 2
+    assert report["by_channel"]["rule"] == 2  # DOB label + phone rule hits
+
+
+def test_llm_merge_is_case_insensitive() -> None:
+    # The model may echo a value with different casing; the union merge must
+    # still match it (zero-leak matching is whitespace- AND case-insensitive).
+    text = "Karl Osei signed the form."
+    mock = MockPiiLlmClient(spans=[LlmSpan(value="KARL OSEI", span_type="NAME")])
+    result = redact_text(text, llm_client=mock)
+    assert "Karl Osei" not in result.redacted_text
+    assert "[NAME]" in result.redacted_text
+    assert result.llm_unmatched == []
+
+
 # --- LLM client defensive parsing ---------------------------------------------------
 
 
@@ -207,7 +273,10 @@ def _llm_client(content: object) -> HttpPiiLlmClient:
         )
 
     return HttpPiiLlmClient(
-        base_url="http://llm.test/v1", model="m", transport=httpx.MockTransport(handler)
+        base_url="http://llm.test/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+        retry_backoff_s=0.0,  # no real sleeps in tests
     )
 
 
@@ -235,9 +304,86 @@ def test_llm_client_transport_error_is_empty_not_crash() -> None:
         raise httpx.ConnectError("refused", request=request)
 
     client = HttpPiiLlmClient(
-        base_url="http://llm.test/v1", model="m", transport=httpx.MockTransport(handler)
+        base_url="http://llm.test/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+        retry_backoff_s=0.0,
     )
     assert client.find_pii("Alice Smith") == []
+
+
+def test_llm_client_retries_transport_error_then_succeeds() -> None:
+    # M5: a transient endpoint hiccup must not silently drop the LLM channel —
+    # bounded retries, then success.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"role": "assistant", "content": '{"items": []}'}}
+                ]
+            },
+        )
+
+    client = HttpPiiLlmClient(
+        base_url="http://llm.test/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+        retry_backoff_s=0.0,
+    )
+    assert client.find_pii("Alice Smith") == []
+    assert calls["n"] == 3  # retried instead of giving up after the first failure
+
+
+def test_llm_client_retries_malformed_reply_then_succeeds() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        content = (
+            "Hmm, let me think... I will return JSON."  # malformed on first call
+            if calls["n"] == 1
+            else '{"items": [{"value": "Karl Osei", "type": "NAME"}]}'
+        )
+        return httpx.Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": content}}]}
+        )
+
+    client = HttpPiiLlmClient(
+        base_url="http://llm.test/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+        retry_backoff_s=0.0,
+    )
+    spans = client.find_pii("Karl Osei signed the form.")
+    assert [s.value for s in spans] == ["Karl Osei"]
+    assert calls["n"] == 2
+
+
+def test_llm_client_valid_empty_reply_is_not_retried() -> None:
+    # A valid {"items": []} is a real "no PII" answer — retrying it would make
+    # every clean document cost several calls.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": '{"items": []}'}}]}
+        )
+
+    client = HttpPiiLlmClient(
+        base_url="http://llm.test/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+        retry_backoff_s=0.0,
+    )
+    assert client.find_pii("Nothing personal here.") == []
+    assert calls["n"] == 1
 
 
 # --- redaction report -----------------------------------------------------------------

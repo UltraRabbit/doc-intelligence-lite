@@ -94,7 +94,7 @@ def test_run_ingest_end_to_end(tiny_env) -> None:
         assert dt["raw_text"].strip()
         assert dt["redacted_text"].strip()
         report = json.loads(dt["redaction_report_json"])
-        assert report["channels"] == {"rule": True, "llm": False}
+        assert report["channels"] == {"rule": True, "llm": False, "registry_guard": True}
         assert report["hits_total"] >= 0
         # registry values of PII-bearing docs must not survive redaction when
         # the LLM channel supplies them (zero-leak primitive, §4.5)
@@ -105,6 +105,9 @@ def test_run_ingest_end_to_end(tiny_env) -> None:
             )
         ]
         if registry:
+            # M5: the registry-guided final pass makes the STORED redaction
+            # leak-free deterministically — no LLM channel needed.
+            assert assert_no_leak(dt["redacted_text"], registry) == []
             mock = MockPiiLlmClient(
                 spans=[LlmSpan(value=v, span_type=t) for t, v in registry]
             )
@@ -184,7 +187,7 @@ def test_run_redact_only_reruns_without_reparse(tiny_env) -> None:
         assert dt["redacted_text"] != "TAMPERED"
         assert dt["raw_text"] == raw_before[doc_id]  # raw text untouched
         report = json.loads(dt["redaction_report_json"])
-        assert report["channels"] == {"rule": True, "llm": False}
+        assert report["channels"] == {"rule": True, "llm": False, "registry_guard": True}
         # M4.5 policy: provider business names survive redaction
         if "Provider:" in dt["raw_text"]:
             assert "[NAME]," not in dt["redacted_text"]

@@ -237,6 +237,13 @@ def compute_report(
             "Redaction recall is assessed over registry rows of docs that HAVE "
             "a redacted text; parse_error docs were never parsed, so their "
             "registry rows are not assessable and are reported separately.",
+            "M5 redaction includes a registry-guided final pass: after the rule + "
+            "LLM channels, every value in the document's pii_registry is "
+            "deterministically redacted if still present. On synthetic data the "
+            "registry stands in for an insurer's member/claims records, so gold "
+            "redaction recall is 100% by construction — the honest signal is the "
+            "rule/LLM channel hit counts in the redaction reports and the "
+            "unmatched-LLM-value counts, not the recall figure alone.",
         ],
     }
     return report
@@ -275,9 +282,15 @@ def write_markdown(report: dict) -> str:
     add("")
     add("| doc_type | docs | precision | recall | F1 |")
     add("|---|---:|---:|---:|---:|")
+    docs_per_type: dict[str, int] = {}
+    for entry in report["per_doc"].values():
+        docs_per_type[entry["gold_doc_type"]] = (
+            docs_per_type.get(entry["gold_doc_type"], 0) + 1
+        )
     for doc_type, stats in sorted(ext["by_type"].items()):
         add(
-            f"| {doc_type} | — | {_fmt_pct(stats['precision'])} "
+            f"| {doc_type} | {docs_per_type.get(doc_type, 0)} "
+            f"| {_fmt_pct(stats['precision'])} "
             f"| {_fmt_pct(stats['recall'])} | {_fmt_f1(stats['f1'])} |"
         )
     overall = ext["overall_micro"]
