@@ -202,20 +202,17 @@ without any endpoint, so you can smoke-run stages before wiring credentials.
 
 ## Screenshots
 
-*(screenshots coming — the repo maintainer will capture these; the references below
-are wired up so they render once the files land in `docs/screenshots/`.)*
-
-![Review queue](docs/screenshots/queue.png)
+![Review queue](docs/screenshots/queue.jpg)
 
 **Review queue** — low-confidence and degraded documents, filterable by type,
 confidence and downgrade reason.
 
-![Document detail](docs/screenshots/detail.png)
+![Document detail](docs/screenshots/detail.jpg)
 
 **Document detail** — redacted source text, extracted fields with inline editing,
 confidence score and the reasons it was held for review.
 
-![Eval report](docs/screenshots/eval-report.png)
+![Eval report](docs/screenshots/eval-report.jpg)
 
 **Eval report** — field-level P/R/F1, classification, PII metrics and the
 threshold sweep, as generated in `eval/reports/`.
