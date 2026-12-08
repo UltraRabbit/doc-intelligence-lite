@@ -13,7 +13,7 @@ import pytest
 
 from datagen.generate import run_generate
 from docintell import pii, store
-from docintell.ingest import main, run_ingest
+from docintell.ingest import main, run_ingest, run_redact_only
 from docintell.pii import LlmSpan, MockPiiLlmClient, assert_no_leak
 
 
@@ -155,3 +155,74 @@ def test_main_cli_no_llm(tiny_env, capsys) -> None:
 def test_main_cli_missing_db(tmp_path) -> None:
     rc = main(["--db", str(tmp_path / "nope.db"), "--no-llm"])
     assert rc == 1
+
+
+def test_run_redact_only_reruns_without_reparse(tiny_env) -> None:
+    conn = tiny_env["conn"]
+    run_ingest(conn, ocr_client=None)
+    doc_text_ids = {r["doc_id"] for r in conn.execute("SELECT doc_id FROM doc_text")}
+    # Tamper with the redaction outputs; a re-run must rebuild them from raw_text.
+    for doc_id in doc_text_ids:
+        conn.execute(
+            "UPDATE doc_text SET redacted_text = 'TAMPERED', "
+            "redaction_report_json = '{}' WHERE doc_id = ?",
+            (doc_id,),
+        )
+    conn.commit()
+    raw_before = {
+        r["doc_id"]: r["raw_text"]
+        for r in conn.execute("SELECT doc_id, raw_text FROM doc_text")
+    }
+    statuses_before = _statuses(conn)
+
+    summary = run_redact_only(conn)
+    assert summary["processed"] == len(doc_text_ids)
+    assert summary["redaction"]["docs"] == len(doc_text_ids)
+
+    for doc_id in doc_text_ids:
+        dt = store.get_doc_text(conn, doc_id)
+        assert dt["redacted_text"] != "TAMPERED"
+        assert dt["raw_text"] == raw_before[doc_id]  # raw text untouched
+        report = json.loads(dt["redaction_report_json"])
+        assert report["channels"] == {"rule": True, "llm": False}
+        # M4.5 policy: provider business names survive redaction
+        if "Provider:" in dt["raw_text"]:
+            assert "[NAME]," not in dt["redacted_text"]
+
+    # no re-parsing: statuses unchanged; docs without a doc_text row (parse
+    # errors) are skipped, not re-parsed and not given one
+    assert _statuses(conn) == statuses_before
+    assert tiny_env["scanned_id"] not in doc_text_ids
+    assert store.get_doc_text(conn, tiny_env["scanned_id"]) is None
+    pending = conn.execute(
+        "SELECT COUNT(*) c FROM documents WHERE parse_status = 'pending'"
+    ).fetchone()["c"]
+    assert pending == 0  # redact-only never re-queues documents
+
+
+def test_run_redact_only_idempotent(tiny_env) -> None:
+    conn = tiny_env["conn"]
+    run_ingest(conn, ocr_client=None)
+    first = run_redact_only(conn)
+    before = {
+        r["doc_id"]: (r["redacted_text"], r["redaction_report_json"])
+        for r in conn.execute("SELECT doc_id, redacted_text, redaction_report_json FROM doc_text")
+    }
+    second = run_redact_only(conn)
+    assert second["processed"] == first["processed"]
+    assert second["redaction"]["total_hits"] == first["redaction"]["total_hits"]
+    after = {
+        r["doc_id"]: (r["redacted_text"], r["redaction_report_json"])
+        for r in conn.execute("SELECT doc_id, redacted_text, redaction_report_json FROM doc_text")
+    }
+    assert after == before
+
+
+def test_main_cli_redact_only(tiny_env, capsys) -> None:
+    conn = tiny_env["conn"]
+    run_ingest(conn, ocr_client=None)
+    rc = main(["--db", str(tiny_env["db"]), "--no-llm", "--redact-only"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Re-redacted" in out
+    assert "no re-parsing" in out

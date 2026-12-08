@@ -12,9 +12,14 @@ Idempotent: already-parsed documents are skipped (only 'pending' is selected).
 Zero crashes: OCR-unconfigured / OCR-failed / corrupt PDFs degrade to
 ``parse_error`` with a reason (review queue, §4.4) — the runner always exits 0.
 
+``--redact-only`` (M4.5) skips parsing entirely: every stored ``doc_text`` row
+is re-redacted from its stored ``raw_text`` (updated: ``redacted_text``,
+``redaction_report_json``, ``redacted_at``), e.g. after a redaction-policy
+change. Idempotent; ``documents.parse_status`` and the PDFs are untouched.
+
 Usage:
     uv run python -m docintell.ingest [--limit N] [--doc-type CLAIM_FORM]
-                                      [--llm | --no-llm] [--db PATH]
+                                      [--llm | --no-llm] [--redact-only] [--db PATH]
 """
 
 from __future__ import annotations
@@ -88,6 +93,53 @@ def run_ingest(
     return summary
 
 
+def run_redact_only(
+    conn,
+    *,
+    pii_llm_client: pii.PiiLlmClient | None = None,
+    limit: int | None = None,
+    doc_type: str | None = None,
+) -> dict:
+    """Re-redact stored ``doc_text.raw_text`` for all parsed docs — NO re-parsing.
+
+    M4.5: after a redaction-policy change (e.g. provider/facility business
+    names excluded from redaction), re-run redaction from the stored ORIGINAL
+    text instead of re-parsing PDFs. Updates ``redacted_text``,
+    ``redaction_report_json`` and ``redacted_at`` per doc;
+    ``documents.parse_status`` is untouched. Idempotent.
+    """
+    rows = store.list_doc_text(conn, limit=limit, doc_type=doc_type)
+    summary: dict = {
+        "processed": len(rows),
+        "redaction": {
+            "docs": 0,
+            "total_hits": 0,
+            "by_channel": {"rule": 0, "llm": 0},
+            "by_span_type": {},
+            "llm_values_unmatched": 0,
+        },
+    }
+    for row in rows:
+        redaction = pii.redact_text(row["raw_text"], llm_client=pii_llm_client)
+        report = redaction.report(channels={"rule": True, "llm": pii_llm_client is not None})
+        store.upsert_doc_text(
+            conn,
+            row["doc_id"],
+            raw_text=row["raw_text"],
+            redacted_text=redaction.redacted_text,
+            redaction_report_json=json.dumps(report),
+        )
+        red = summary["redaction"]
+        red["docs"] += 1
+        red["total_hits"] += report["hits_total"]
+        for channel, count in report["by_channel"].items():
+            red["by_channel"][channel] = red["by_channel"].get(channel, 0) + count
+        for span_type, count in report["by_span_type"].items():
+            red["by_span_type"][span_type] = red["by_span_type"].get(span_type, 0) + count
+        red["llm_values_unmatched"] += report["llm_values_unmatched"]
+    return summary
+
+
 def _print_summary(summary: dict) -> None:
     print(
         f"Processed {summary['processed']} docs: "
@@ -95,6 +147,17 @@ def _print_summary(summary: dict) -> None:
     )
     for reason, count in sorted(summary["parse_error_reasons"].items()):
         print(f"  parse_error reason: {reason} — {count}")
+    red = summary["redaction"]
+    print(
+        f"Redaction: {red['docs']} docs, {red['total_hits']} hits "
+        f"(by channel: {red['by_channel']}; unmatched LLM values: "
+        f"{red['llm_values_unmatched']})"
+    )
+    print(f"Redaction hits by span type: {red['by_span_type']}")
+
+
+def _print_redact_summary(summary: dict) -> None:
+    print(f"Re-redacted {summary['processed']} stored doc_text rows (no re-parsing)")
     red = summary["redaction"]
     print(
         f"Redaction: {red['docs']} docs, {red['total_hits']} hits "
@@ -120,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
     llm_group.add_argument(
         "--no-llm", action="store_true", default=None, help="force the LLM channel OFF"
     )
+    parser.add_argument(
+        "--redact-only",
+        action="store_true",
+        help="re-redact stored doc_text rows from raw_text (no re-parsing; M4.5)",
+    )
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -134,10 +202,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.llm:
         llm_enabled = True
 
-    ocr_client = parse.make_ocr_client(settings)
-    if ocr_client is None:
-        print("note: OCR_BASE_URL unset — scanned documents will degrade to parse_error")
-
     pii_llm_client: pii.PiiLlmClient | None = None
     if llm_enabled:
         if settings.llm_base_url:
@@ -150,6 +214,24 @@ def main(argv: list[str] | None = None) -> int:
             print("warning: PII_LLM enabled but LLM_BASE_URL unset — rule channel only")
 
     conn = store.init_db(db_path)
+    if args.redact_only:
+        # M4.5: re-redaction path — no parsing, no OCR client needed.
+        try:
+            summary = run_redact_only(
+                conn,
+                pii_llm_client=pii_llm_client,
+                limit=args.limit,
+                doc_type=args.doc_type,
+            )
+        finally:
+            conn.close()
+        _print_redact_summary(summary)
+        return 0
+
+    ocr_client = parse.make_ocr_client(settings)
+    if ocr_client is None:
+        print("note: OCR_BASE_URL unset — scanned documents will degrade to parse_error")
+
     try:
         summary = run_ingest(
             conn,

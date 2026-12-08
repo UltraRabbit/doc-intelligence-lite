@@ -43,7 +43,12 @@ pins all "today"-relative dates for reproducibility.
 ```bash
 uv run python -m docintell.ingest --no-llm   # rule-channel redaction only, no endpoint needed
 uv run python -m docintell.ingest --llm      # add the LLM redaction channel (union)
+uv run python -m docintell.ingest --redact-only  # M4.5: re-redact stored docs (no re-parsing)
 ```
+
+M4.5: provider/facility names (`provider_name`/`facility_name`) are business
+data (extraction targets, DESIGN.md §4.2), **not** patient PII — they are no
+longer redacted; patient PII (NAME/DOB/ID_NO/MRN/PHONE/EMAIL/ADDRESS) is.
 
 - **Parse layer:** text-layer PDFs → pymupdf extraction; image-only "scanned"
   PDFs → VLM OCR over an OpenAI-compatible endpoint (`OCR_BASE_URL`/`OCR_MODEL`,

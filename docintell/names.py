@@ -28,9 +28,10 @@ LAST_NAMES = [
     "Smith", "Thomas", "Walker", "Wright", "Young",
 ]
 
-# Honorifics/provider titles that precede a surname in provider_name fields
-# ("Dr. <Surname>, <Clinic>", "NP <Surname>", "PA <Surname>").
-PROVIDER_TITLES = ("Dr.", "NP", "PA")
+# NOTE (M4.5): the ``PROVIDER_TITLES`` constant (``Dr.``/``NP``/``PA``) was
+# removed together with the rule channel's provider-title pattern — provider/
+# facility names are business data (§4.2 extraction targets), not patient PII
+# (see docintell/pii.py module docstring).
 
 # Street-suffix words and city names for the ADDRESS regex. Generic suffixes
 # (not the datagen street pool) + obviously fictional Simpsons-style cities.

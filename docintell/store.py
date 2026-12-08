@@ -262,6 +262,29 @@ def get_doc_text(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM doc_text WHERE doc_id = ?", (doc_id,)).fetchone()
 
 
+def list_doc_text(
+    conn: sqlite3.Connection,
+    limit: int | None = None,
+    doc_type: str | None = None,
+) -> list[sqlite3.Row]:
+    """Stored parse/redaction records (``doc_id`` + ``raw_text``), ``doc_id`` order.
+
+    Backs the M4.5 ``--redact-only`` re-run path: re-redaction reads the stored
+    ORIGINAL text from here instead of re-parsing the PDFs. ``doc_type`` joins
+    ``documents`` (NULL-by-design at intake, like ``list_pending_documents``).
+    """
+    sql = "SELECT dt.doc_id AS doc_id, dt.raw_text AS raw_text FROM doc_text dt"
+    params: list[object] = []
+    if doc_type is not None:
+        sql += " JOIN documents d ON d.doc_id = dt.doc_id AND d.doc_type = ?"
+        params.append(doc_type)
+    sql += " ORDER BY dt.doc_id"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return conn.execute(sql, params).fetchall()
+
+
 # --- extractions (M3) ----------------------------------------------------------
 
 

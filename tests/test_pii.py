@@ -48,7 +48,7 @@ def test_rule_channel_catches_every_span_type() -> None:
     redacted, hits = apply_rule_channel(SAMPLE)
     for token in SPAN_TOKENS.values():
         assert token in redacted, f"missing token {token}"
-    # values removed, types kept
+    # patient PII values removed, types kept
     for value in [
         "Alice Smith",
         "1990-01-01",
@@ -58,11 +58,13 @@ def test_rule_channel_catches_every_span_type() -> None:
         "555-1234",
         "alice.smith@mail.example",
         "123 Maple Avenue, Springfield",
-        "Dr. Quintero",
     ]:
         assert value not in redacted, f"value leaked: {value}"
     got_types = {h.span_type for h in hits}
     assert got_types == {"NAME", "DOB", "ID_NO", "MRN", "PHONE", "EMAIL", "ADDRESS"}
+    # M4.5: the provider line is BUSINESS DATA — title + surname stay visible
+    assert "Dr. Quintero" in redacted
+    assert "Cedar Point Health Center" in redacted
 
 
 def test_rule_channel_dob_format_anomalies() -> None:
@@ -96,12 +98,56 @@ def test_rule_name_dictionary_is_a_subset() -> None:
     assert "[NAME]" not in redacted
 
 
-def test_rule_provider_titles() -> None:
-    redacted, _ = apply_rule_channel("Provider: Dr. Kowalski, Cedar Point Health Center")
-    assert "[NAME]" in redacted
-    assert "Dr. Kowalski" not in redacted
-    redacted, _ = apply_rule_channel("Seen by NP Rasmussen")
-    assert "NP Rasmussen" not in redacted
+def test_provider_facility_names_are_business_data_not_redacted() -> None:
+    # M4.5: provider_name / facility_name are EXTRACTION TARGETS (§4.2), not
+    # patient PII — the Dr./NP/PA title pattern was removed entirely (it only
+    # masked the title, leaving the surname visible: partial over-masking).
+    redacted, hits = apply_rule_channel(
+        "Provider:\nDr. Ellington, Lakeview Medical Group"
+    )
+    assert "Dr. Ellington" in redacted  # title AND surname visible
+    assert "Lakeview Medical Group" in redacted
+    assert "[NAME]" not in redacted
+    assert hits == []
+
+    redacted, hits = apply_rule_channel("Facility:\nCedar Point Health Center")
+    assert "Cedar Point Health Center" in redacted
+    assert "[NAME]" not in redacted
+    assert hits == []
+
+
+def test_free_text_title_name_not_rule_redacted_llm_channel_covers() -> None:
+    # A title-bearing name in free text (no provider label) is no longer
+    # rule-matched — the LLM channel (PII_LLM=1, eval time) covers such names.
+    redacted, hits = apply_rule_channel("Seen by NP Rasmussen during the visit.")
+    assert "NP Rasmussen" in redacted
+    assert hits == []
+
+
+def test_patient_contexts_still_redacted() -> None:
+    # M4.5 changed ONLY provider/facility handling — every registry span type
+    # in patient contexts is unaffected.
+    text = (
+        "Patient Name:\nAlice Smith\n"
+        "Date of Birth:\n1990-01-01\n"
+        "Policy Number:\nPOL-12345678\n"
+        "MRN: MRN-123456\n"
+        "Phone: 555-1234\n"
+        "Email: alice.smith@mail.example\n"
+        "Address: 123 Maple Avenue, Springfield"
+    )
+    redacted, hits = apply_rule_channel(text)
+    assert "Alice Smith" not in redacted and "[NAME]" in redacted
+    assert "1990-01-01" not in redacted and "[DOB]" in redacted
+    assert "POL-12345678" not in redacted and "[ID-NO]" in redacted
+    assert "MRN-123456" not in redacted and "[MRN]" in redacted
+    assert "555-1234" not in redacted and "[PHONE]" in redacted
+    assert "alice.smith@mail.example" not in redacted and "[EMAIL]" in redacted
+    assert "123 Maple Avenue, Springfield" not in redacted
+    assert "[ADDRESS]" in redacted
+    assert {h.span_type for h in hits} == {
+        "NAME", "DOB", "ID_NO", "MRN", "PHONE", "EMAIL", "ADDRESS",
+    }
 
 
 # --- union behaviour with the LLM channel -----------------------------------------

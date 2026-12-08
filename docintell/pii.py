@@ -10,6 +10,18 @@ replaced with TYPED TOKENS (``[NAME]`` / ``[DOB]`` / ``[ID-NO]`` / ``[MRN]`` /
   (multiple + mixed-separator formats, label-anchored to patient DOB so other
   dates stay extractable), ID_NO (policy/insurance numbers), MRN, ADDRESS,
   NAME.
+
+M4.5 policy — provider/facility names are BUSINESS DATA, not patient PII:
+``provider_name`` / ``facility_name`` are extraction targets (DESIGN.md §4.2),
+so redacting them hurt downstream extraction/eval. The former ``Dr.`` / ``NP`` /
+``PA`` title pattern was REMOVED entirely: it only matched the title, leaving
+the surname visible (partial masking, e.g. "[NAME], Lakeview Medical Group"),
+and patients in this domain never carry titles. A context-aware variant (skip
+under Provider:/Facility:, redact the full "Title Surname" span) was rejected
+as more complex for zero patient-PII gain; if a title-bearing name ever appears
+in free text, the LLM channel (``PII_LLM=1``) covers it at eval time. Patient
+PII — registry span types NAME/DOB/ID_NO/MRN/PHONE/EMAIL/ADDRESS — stays
+redacted exactly as before.
 - **LLM channel** — ``PiiLlmClient`` over free-text (notes / procedure
   descriptions), catching variants the rules miss. ``HttpPiiLlmClient`` posts
   to an OpenAI-compatible endpoint (temperature 0) and parses the response
@@ -142,14 +154,9 @@ RULE_PATTERNS: list[RulePattern] = [
         re.compile(rf"\b(?:{_NAME_ALT})\s+(?:{_NAME_ALT})\b"),
         0,
     ),
-    (
-        "provider_title",
-        "NAME",
-        # ``\s*`` (not ``\s+``): normalization collapses "Dr. Quintero" to
-        # "Dr.Quintero" when the line break falls after the title's dot.
-        re.compile(r"\b(?:Dr\.|NP|PA)\s*[A-Z][a-z]+"),
-        0,
-    ),
+    # NOTE (M4.5): the old ``provider_title`` pattern (``Dr.``/``NP``/``PA`` +
+    # surname) was REMOVED — provider/facility names are business data (§4.2
+    # extraction targets), not patient PII; see the module docstring.
 ]
 
 
