@@ -385,6 +385,172 @@ def update_document_doc_type(conn: sqlite3.Connection, doc_id: str, doc_type: st
     conn.commit()
 
 
+# --- routing (M4, DESIGN.md §4.7) ----------------------------------------------
+
+
+def list_unrouted_extractions(
+    conn: sqlite3.Connection, limit: int | None = None
+) -> list[sqlite3.Row]:
+    """Extraction rows still awaiting a routing decision (M4 runner, idempotent).
+
+    Selection: ``route_decision IS NULL`` — an M3 row defaults to NULL routing,
+    so the first ``route`` run decides every extraction; re-runs process 0 docs
+    until a new extraction lands.
+    """
+    sql = "SELECT * FROM extractions WHERE route_decision IS NULL ORDER BY doc_id"
+    params: list[object] = []
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return conn.execute(sql, params).fetchall()
+
+
+def update_routing(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    *,
+    merged_confidence: float,
+    route_decision: str,
+    degrade_reasons_json: str,
+) -> None:
+    """Persist one document's routing outcome (merged score, decision, reasons)."""
+    conn.execute(
+        "UPDATE extractions SET merged_confidence = ?, route_decision = ?,"
+        " degrade_reasons_json = ? WHERE doc_id = ?",
+        (merged_confidence, route_decision, degrade_reasons_json, doc_id),
+    )
+    conn.commit()
+
+
+def list_parse_error_documents_without_extraction(
+    conn: sqlite3.Connection,
+) -> list[sqlite3.Row]:
+    """Documents that degraded to ``parse_error`` and have NO extraction row (§4.4).
+
+    The M4 review queue still needs them (reason ``parse_error``) — they never
+    reached the extraction stage, e.g. scanned docs with no OCR endpoint.
+    """
+    return conn.execute(
+        "SELECT d.* FROM documents d LEFT JOIN extractions e ON e.doc_id = d.doc_id"
+        " WHERE d.parse_status = 'parse_error' AND e.id IS NULL ORDER BY d.doc_id"
+    ).fetchall()
+
+
+# --- review_items (M4 queue, DESIGN.md §4.8) -------------------------------------
+
+
+def get_review_item(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
+    """The most recent review-queue row for one document (None when never queued)."""
+    return conn.execute(
+        "SELECT * FROM review_items WHERE doc_id = ? ORDER BY id DESC LIMIT 1", (doc_id,)
+    ).fetchone()
+
+
+def ensure_review_item(conn: sqlite3.Connection, doc_id: str, reason: str) -> bool:
+    """Insert a pending review item for ``doc_id`` ONLY if none exists yet.
+
+    Idempotent guard for the M4 runner: re-running routing never duplicates
+    queue rows and never revives an already-resolved (approved/corrected/
+    rejected) item. Returns True when a row was inserted.
+    """
+    if get_review_item(conn, doc_id) is not None:
+        return False
+    conn.execute(
+        "INSERT INTO review_items (doc_id, reason) VALUES (?, ?)", (doc_id, reason)
+    )
+    conn.commit()
+    return True
+
+
+def resolve_review_item(
+    conn: sqlite3.Connection, doc_id: str, status: str, note: str = ""
+) -> bool:
+    """Move the latest PENDING review item to ``status`` (+ resolved_at, note).
+
+    Returns True when a pending item was resolved, False when the document has
+    no queue row or its item is already resolved (the web layer maps those to
+    404 / 409).
+    """
+    cur = conn.execute(
+        "UPDATE review_items SET status = ?, reviewer_note = ?,"
+        " resolved_at = datetime('now')"
+        " WHERE id = (SELECT id FROM review_items WHERE doc_id = ? AND status = 'pending'"
+        " ORDER BY id DESC LIMIT 1)",
+        (status, note, doc_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def list_review_items(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    doc_type: str | None = None,
+    reason: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[sqlite3.Row], int]:
+    """Review-queue rows joined with extraction + document context (M4 web queue).
+
+    Filters: ``status`` (pending/approved/corrected/rejected), ``doc_type``
+    (classified type from the extraction row, falling back to
+    ``documents.doc_type``), ``reason`` (substring match). Returns
+    ``(rows, total_matching)`` for pagination.
+    """
+    where: list[str] = []
+    params: list[object] = []
+    if status is not None:
+        where.append("r.status = ?")
+        params.append(status)
+    if doc_type is not None:
+        where.append("COALESCE(e.doc_type, d.doc_type) = ?")
+        params.append(doc_type)
+    if reason is not None:
+        where.append("r.reason LIKE ?")
+        params.append(f"%{reason}%")
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    total = conn.execute(
+        "SELECT COUNT(*) FROM review_items r"
+        " LEFT JOIN extractions e ON e.doc_id = r.doc_id"
+        " LEFT JOIN documents d ON d.doc_id = r.doc_id" + where_sql,
+        params,
+    ).fetchone()[0]
+    rows = conn.execute(
+        "SELECT r.id, r.doc_id, r.reason, r.status, r.reviewer_note, r.created_at,"
+        " r.resolved_at, e.doc_type, e.merged_confidence, e.self_confidence,"
+        " e.degrade_reasons_json, e.status AS extraction_status, d.parse_status"
+        " FROM review_items r"
+        " LEFT JOIN extractions e ON e.doc_id = r.doc_id"
+        " LEFT JOIN documents d ON d.doc_id = r.doc_id"
+        + where_sql
+        + " ORDER BY r.id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    ).fetchall()
+    return list(rows), int(total)
+
+
+def count_review_items_by_status(conn: sqlite3.Connection) -> dict[str, int]:
+    """Queue counts per status (web header stats, DESIGN.md §4.8)."""
+    counts = {s: 0 for s in ("pending", "approved", "corrected", "rejected")}
+    for row in conn.execute("SELECT status, COUNT(*) AS n FROM review_items GROUP BY status"):
+        counts[row["status"]] = int(row["n"])
+    return counts
+
+
+def update_extraction_fields(conn: sqlite3.Connection, doc_id: str, fields_json: str) -> bool:
+    """Overwrite ``extractions.fields_json`` for one document (review correction).
+
+    Returns False when the document has no extraction row (nothing to correct —
+    e.g. a ``parse_error`` doc that never reached extraction).
+    """
+    cur = conn.execute(
+        "UPDATE extractions SET fields_json = ? WHERE doc_id = ?", (fields_json, doc_id)
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
 # --- feedback ----------------------------------------------------------------
 
 

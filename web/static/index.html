@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Doc Intelligence Lite — Review Queue</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1f2933; --muted: #6b7280;
+    --line: #e5e7eb; --accent: #0f6ab4; --accent-ink: #ffffff;
+    --ok: #157f3d; --warn: #b45309; --bad: #b02a37;
+    --chip-bg: #eef2f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    padding: 14px 22px; display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .stats { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .stat {
+    background: var(--chip-bg); border: 1px solid var(--line); border-radius: 999px;
+    padding: 3px 12px; font-size: 12px; color: var(--ink);
+  }
+  .stat b { font-size: 13px; }
+  .stat.pending b { color: var(--warn); }
+  .stat.approved b, .stat.corrected b { color: var(--ok); }
+  .stat.rejected b { color: var(--bad); }
+  main { display: grid; grid-template-columns: minmax(420px, 5fr) minmax(420px, 6fr);
+         gap: 16px; padding: 16px 22px; align-items: start; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 14px 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase;
+             letter-spacing: .04em; color: var(--muted); }
+  .filters { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .filters select, .filters input {
+    padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+    font: inherit; background: #fff; color: var(--ink);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px;
+       text-transform: uppercase; letter-spacing: .04em;
+       border-bottom: 1px solid var(--line); padding: 6px 8px; }
+  td { border-bottom: 1px solid var(--line); padding: 7px 8px; vertical-align: top; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #f0f6fc; }
+  tbody tr.selected { background: #e3eefb; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px;
+           font-size: 11px; border: 1px solid var(--line); background: var(--chip-bg); }
+  .badge.pending { color: var(--warn); border-color: #f3d9b3; background: #fdf6ec; }
+  .badge.approved { color: var(--ok); border-color: #bfe3cd; background: #eef8f1; }
+  .badge.corrected { color: var(--ok); border-color: #bfe3cd; background: #eef8f1; }
+  .badge.rejected { color: var(--bad); border-color: #eec3c8; background: #fbeeef; }
+  .conf { font-variant-numeric: tabular-nums; }
+  .conf.low { color: var(--bad); font-weight: 600; }
+  .reason { color: var(--muted); font-size: 12px; max-width: 260px; }
+  .empty { color: var(--muted); padding: 18px 4px; }
+  #detail .meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  #detail .meta code { background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+  .chip { background: #fdeeee; color: var(--bad); border: 1px solid #eec3c8;
+          border-radius: 999px; padding: 1px 9px; font-size: 11px; }
+  .summary { background: #fbfcfd; border: 1px solid var(--line); border-radius: 8px;
+             padding: 8px 10px; margin: 8px 0; }
+  pre.text { background: #0f172a; color: #d7e0ea; border-radius: 8px; padding: 10px 12px;
+             font-size: 12px; overflow: auto; max-height: 240px; white-space: pre-wrap; }
+  pre.json { background: #fbfcfd; border: 1px solid var(--line); border-radius: 8px;
+             padding: 10px 12px; font-size: 12px; overflow: auto; max-height: 220px; }
+  .fieldrow { display: grid; grid-template-columns: 190px 1fr; gap: 8px;
+              align-items: center; margin: 4px 0; }
+  .fieldrow label { font-size: 12px; color: var(--muted); text-align: right; }
+  .fieldrow input { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+                    font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; width: 100%; }
+  .fieldrow.changed input { border-color: var(--accent); background: #f0f7ff; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; border-radius: 7px; padding: 6px 14px; cursor: pointer;
+           border: 1px solid var(--line); background: #fff; color: var(--ink); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button.danger { color: var(--bad); border-color: #eec3c8; }
+  button:disabled { opacity: .5; cursor: default; }
+  #note { flex: 1; min-width: 180px; padding: 6px 8px; border: 1px solid var(--line);
+          border-radius: 6px; font: inherit; }
+  #msg { margin-top: 8px; font-size: 13px; min-height: 18px; }
+  #msg.ok { color: var(--ok); } #msg.err { color: var(--bad); }
+  h3.sec { font-size: 12px; text-transform: uppercase; letter-spacing: .04em;
+           color: var(--muted); margin: 14px 0 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Doc Intelligence Lite — Human Review Queue</h1>
+  <span class="sub">health-insurance claims &middot; synthetic data &middot; redacted text only</span>
+  <div class="stats" id="stats"></div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Queue</h2>
+    <div class="filters">
+      <select id="f-status">
+        <option value="">all statuses</option>
+        <option value="pending" selected>pending</option>
+        <option value="approved">approved</option>
+        <option value="corrected">corrected</option>
+        <option value="rejected">rejected</option>
+      </select>
+      <select id="f-type">
+        <option value="">all types</option>
+        <option value="CLAIM_FORM">CLAIM_FORM</option>
+        <option value="MEDICAL_RECEIPT">MEDICAL_RECEIPT</option>
+        <option value="DIAGNOSIS_SUMMARY">DIAGNOSIS_SUMMARY</option>
+      </select>
+      <input id="f-reason" type="search" placeholder="reason contains…">
+      <button id="btn-refresh">Refresh</button>
+    </div>
+    <table>
+      <thead><tr><th>doc_id</th><th>type</th><th>conf</th><th>reason</th><th>status</th></tr></thead>
+      <tbody id="queue"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card" id="detail">
+    <h2>Document</h2>
+    <div class="empty" id="detail-empty">Select a document from the queue.</div>
+    <div id="detail-body" hidden>
+      <div class="meta" id="d-meta"></div>
+      <div class="chips" id="d-reasons"></div>
+      <div class="summary" id="d-summary"></div>
+      <h3 class="sec">Redacted text</h3>
+      <pre class="text" id="d-text"></pre>
+      <h3 class="sec">Extracted fields (editable — corrections feed the feedback set)</h3>
+      <div id="d-fields"></div>
+      <h3 class="sec">Raw extraction JSON</h3>
+      <pre class="json" id="d-json"></pre>
+      <div class="actions">
+        <button class="primary" id="btn-approve">Approve</button>
+        <button id="btn-correct">Save corrections</button>
+        <button class="danger" id="btn-reject">Reject</button>
+        <input id="note" type="text" placeholder="reviewer note (optional)">
+      </div>
+      <div id="msg"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+let currentDoc = null;
+let baseline = {};   // field values as loaded, to detect changes
+
+const $ = (id) => document.getElementById(id);
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.detail || ("HTTP " + res.status));
+  return body;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[c]);
+}
+
+function confClass(v) {
+  return (v != null && v < 0.75) ? "conf low" : "conf";
+}
+
+async function loadStats() {
+  try {
+    const s = await api("/api/stats");
+    $("stats").innerHTML = ["pending", "approved", "corrected", "rejected", "total"]
+      .map(k => `<span class="stat ${k}"><b>${s[k] ?? 0}</b> ${k}</span>`).join("");
+  } catch (e) { /* header stats are best-effort */ }
+}
+
+async function loadQueue() {
+  const params = new URLSearchParams();
+  const status = $("f-status").value, type = $("f-type").value, reason = $("f-reason").value;
+  if (status) params.set("status", status);
+  if (type) params.set("doc_type", type);
+  if (reason) params.set("reason", reason);
+  params.set("limit", "100");
+  const tbody = $("queue");
+  try {
+    const data = await api("/api/queue?" + params.toString());
+    if (!data.items.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty">No documents match the filter.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.items.map(it => `
+      <tr data-doc="${esc(it.doc_id)}" class="${it.doc_id === currentDoc ? "selected" : ""}">
+        <td><code>${esc(it.doc_id)}</code></td>
+        <td>${esc(it.doc_type ?? "—")}</td>
+        <td class="${confClass(it.merged_confidence)}">${
+          it.merged_confidence != null ? it.merged_confidence.toFixed(2) : "—"}</td>
+        <td class="reason" title="${esc(it.reason)}">${esc(it.reason)}</td>
+        <td><span class="badge ${esc(it.status)}">${esc(it.status)}</span></td>
+      </tr>`).join("");
+    for (const tr of tbody.querySelectorAll("tr[data-doc]")) {
+      tr.addEventListener("click", () => loadDetail(tr.dataset.doc));
+    }
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">Error: ${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function loadDetail(docId) {
+  currentDoc = docId;
+  $("msg").textContent = ""; $("msg").className = "";
+  let d;
+  try { d = await api("/api/documents/" + encodeURIComponent(docId)); }
+  catch (e) { setMsg("err", e.message); return; }
+
+  const ex = d.extraction;
+  $("detail-empty").hidden = true; $("detail-body").hidden = false;
+  $("d-meta").innerHTML =
+    `<code>${esc(d.doc_id)}</code> &middot; type: <b>${esc(d.doc_type ?? "unclassified")}</b>` +
+    ` &middot; parse: ${esc(d.parse_status)}` + (d.is_scanned ? " &middot; scanned" : "") +
+    (ex ? ` &middot; extraction: ${esc(ex.status)}` : "") +
+    (ex && ex.merged_confidence != null
+      ? ` &middot; merged confidence: <b class="${confClass(ex.merged_confidence)}">${ex.merged_confidence.toFixed(2)}</b>`
+        + ` (self: ${ex.self_confidence != null ? ex.self_confidence.toFixed(2) : "—"})` : "") +
+    (d.review_item ? ` &middot; review: <span class="badge ${esc(d.review_item.status)}">${esc(d.review_item.status)}</span>` : "");
+  const reasons = (ex ? ex.degrade_reasons : []) || [];
+  $("d-reasons").innerHTML = reasons.length
+    ? reasons.map(r => `<span class="chip">${esc(r)}</span>`).join("") : "";
+  $("d-summary").textContent = ex && ex.summary ? ex.summary : "(no summary)";
+  $("d-text").textContent = d.redacted_text || "(no redacted text on file)";
+  $("d-json").textContent = ex ? JSON.stringify(ex.fields, null, 2) : "{}";
+
+  const fields = ex ? (ex.fields || {}) : {};
+  baseline = JSON.parse(JSON.stringify(fields));
+  $("d-fields").innerHTML = Object.keys(fields).length
+    ? Object.entries(fields).map(([k, v]) => `
+        <div class="fieldrow" data-field="${esc(k)}">
+          <label>${esc(k)}</label>
+          <input type="text" value="${esc(typeof v === "string" ? v : JSON.stringify(v))}">
+        </div>`).join("")
+    : '<div class="empty">No extracted fields (document never reached extraction).</div>';
+  for (const row of $("d-fields").querySelectorAll(".fieldrow")) {
+    row.querySelector("input").addEventListener("input", () => {
+      const k = row.dataset.field;
+      const raw = row.querySelector("input").value;
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { parsed = raw; }
+      row.classList.toggle("changed",
+        JSON.stringify(parsed) !== JSON.stringify(baseline[k]));
+    });
+  }
+
+  const resolved = d.review_item && d.review_item.status !== "pending";
+  for (const id of ["btn-approve", "btn-correct", "btn-reject"]) $(id).disabled = !!resolved;
+  loadQueue();
+}
+
+function setMsg(kind, text) { $("msg").textContent = text; $("msg").className = kind; }
+
+async function post(path) {
+  try {
+    const r = await api(path, { method: "POST" });
+    setMsg("ok", `${r.doc_id}: ${r.status}`);
+    loadStats(); loadQueue(); loadDetail(currentDoc);
+  } catch (e) { setMsg("err", e.message); }
+}
+
+$("btn-approve").addEventListener("click", () =>
+  post(`/api/review/${encodeURIComponent(currentDoc)}/approve`));
+$("btn-reject").addEventListener("click", () =>
+  post(`/api/review/${encodeURIComponent(currentDoc)}/reject`));
+$("btn-correct").addEventListener("click", () => {
+  const fields = {};
+  let any = false;
+  for (const row of $("d-fields").querySelectorAll(".fieldrow")) {
+    const k = row.dataset.field;
+    const raw = row.querySelector("input").value;
+    let parsed; try { parsed = JSON.parse(raw); } catch { parsed = raw; }
+    if (JSON.stringify(parsed) !== JSON.stringify(baseline[k])) { fields[k] = parsed; any = true; }
+  }
+  if (!any) { setMsg("err", "No field changes to save."); return; }
+  // send corrections in the body:
+  fetch(`/api/review/${encodeURIComponent(currentDoc)}/correct`, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ fields, note: $("note").value })
+  }).then(async res => {
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setMsg("err", body.detail || ("HTTP " + res.status)); return; }
+    setMsg("ok", `${body.doc_id}: ${body.status} (${body.corrected_fields.length} field(s) → feedback)`);
+    loadStats(); loadQueue(); loadDetail(currentDoc);
+  }).catch(e => setMsg("err", e.message));
+});
+$("btn-refresh").addEventListener("click", () => { loadStats(); loadQueue(); });
+$("f-status").addEventListener("change", loadQueue);
+$("f-type").addEventListener("change", loadQueue);
+$("f-reason").addEventListener("input", () => { loadStats(); loadQueue(); });
+
+loadStats();
+loadQueue();
+</script>
+</body>
+</html>
