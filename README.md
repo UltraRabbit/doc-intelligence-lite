@@ -4,10 +4,10 @@ Sample portfolio project — a document-intelligence pipeline for a **fictional*
 health-insurance claims scenario (claim forms, medical receipts, diagnosis summaries).
 All data is synthetic; no real patient information.
 
-**Status: M0 — repo skeleton.** Pipeline stages (ingest → parse → PII redaction →
-extraction/classification/summary → confidence routing → review queue → feedback)
-are stubbed; the full case study, measured eval numbers, and screenshots land in
-later milestones (see DESIGN.md §8, kept private).
+**Status: M2 — parse layer + dual-channel PII redaction.** Ingest → parse →
+PII redaction are implemented; extraction/classification/summary → confidence
+routing → review queue → feedback land in later milestones (see DESIGN.md §8,
+kept private). Measured numbers land with M5.
 
 ## Quickstart (dev)
 
@@ -37,3 +37,25 @@ Outputs land in gitignored dirs: `data/docs/` (PDFs), `data/docintell.db`
 (documents + `pii_registry` tables), `eval/gold/` (per-type gold JSON + manifest).
 Re-run with `--seed/--count/--anchor-date/--out/--db/--gold-dir`; the anchor date
 pins all "today"-relative dates for reproducibility.
+
+## Parse + PII redaction (M2)
+
+```bash
+uv run python -m docintell.ingest --no-llm   # rule-channel redaction only, no endpoint needed
+uv run python -m docintell.ingest --llm      # add the LLM redaction channel (union)
+```
+
+- **Parse layer:** text-layer PDFs → pymupdf extraction; image-only "scanned"
+  PDFs → VLM OCR over an OpenAI-compatible endpoint (`OCR_BASE_URL`/`OCR_MODEL`,
+  pages rasterized at ~150 dpi). OCR unconfigured or failing → the doc degrades
+  to `parse_error` with a reason (review queue), never a crash.
+- **PII redaction (DESIGN.md §4.5):** rule channel (regex + a small fictional-name
+  dictionary, `docintell/names.py`) union a LLM channel (`--llm` / `PII_LLM=1`,
+  default OFF), replaced with typed tokens (`[NAME]`, `[DOB]`, `[ID-NO]`, …).
+  Matching is whitespace-insensitive (PDF line wrapping splits values). Per-doc
+  redaction reports live in the `doc_text` table (counts by channel/span type,
+  no values); the ORIGINAL extracted text is retained there too — local SQLite
+  only; the review queue (M4) displays the REDACTED text (privacy-first).
+- **Zero-leak assertion:** `docintell.pii.assert_no_leak(payload, registry_values)`
+  — whitespace-insensitive check that no unredacted registry value survives;
+  M3 wraps LLM request payloads with it, M5 reports it as a metric.

@@ -24,6 +24,7 @@ class Settings:
     ocr_base_url: str
     ocr_model: str
     ocr_api_key: str
+    pii_llm_enabled: bool = False  # PII_LLM=1 enables the LLM redaction channel
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -55,4 +56,6 @@ class Settings:
             ocr_base_url=source.get("OCR_BASE_URL", ""),
             ocr_model=source.get("OCR_MODEL", ""),
             ocr_api_key=source.get("OCR_API_KEY", ""),
+            pii_llm_enabled=source.get("PII_LLM", "").strip().lower()
+            in ("1", "true", "yes", "on"),
         )

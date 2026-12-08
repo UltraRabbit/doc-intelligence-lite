@@ -8,6 +8,11 @@ consistent with the "lite" positioning. Tables:
 - ``review_items``  — human review queue (pending/approved/corrected/rejected)
 - ``feedback``      — corrections written back from review, feeding the eval loop
 - ``pii_registry``  — datagen PII injection ledger = ground truth for PII eval (§4.3)
+- ``doc_text``      — parse/redaction output per document (M2): the ORIGINAL
+                      extracted text (kept local-only, for the M4 review queue's
+                      privacy-first display the UI renders ``redacted_text``;
+                      raw text never leaves this SQLite file) + the redacted
+                      text that M3 feeds to the LLM + the per-doc redaction report
 """
 
 from __future__ import annotations
@@ -27,6 +32,10 @@ CREATE TABLE IF NOT EXISTS documents (
                                          -- real intake: the pipeline must classify the doc.
     file_path       TEXT NOT NULL,
     parse_status    TEXT NOT NULL DEFAULT 'pending',
+                                          -- 'pending' | 'parsed' | 'parse_error' (M2)
+    parse_error_reason TEXT NOT NULL DEFAULT '',  -- why parsing failed, e.g.
+                                          -- "OCR endpoint not configured" (§4.4 graceful
+                                          -- degradation; shown in the M4 review queue)
     is_scanned      INTEGER NOT NULL DEFAULT 0,  -- image-only "scan" subset (DESIGN.md §4.3/§4.4)
     edge_cases_json TEXT NOT NULL DEFAULT '[]',  -- injected edge-case markers, e.g.
                                          -- ["missing_required:provider_name", "scanned"] (§4.3)
@@ -77,6 +86,14 @@ CREATE TABLE IF NOT EXISTS pii_registry (
     redacted_flag INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS doc_text (
+    doc_id                TEXT PRIMARY KEY,
+    raw_text              TEXT NOT NULL DEFAULT '',  -- original extracted text (local DB only)
+    redacted_text         TEXT NOT NULL DEFAULT '',  -- PII-redacted text → M3 LLM input
+    redaction_report_json TEXT NOT NULL DEFAULT '{}',  -- per-doc redaction report (§4.5)
+    redacted_at           TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_documents_doc_id ON documents (doc_id);
 CREATE INDEX IF NOT EXISTS idx_extractions_doc_id ON extractions (doc_id);
 CREATE INDEX IF NOT EXISTS idx_review_items_doc_id ON review_items (doc_id);
@@ -102,6 +119,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "edge_cases_json" not in cols:
         conn.execute(
             "ALTER TABLE documents ADD COLUMN edge_cases_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "parse_error_reason" not in cols:  # M2: why a document degraded to parse_error
+        conn.execute(
+            "ALTER TABLE documents ADD COLUMN parse_error_reason TEXT NOT NULL DEFAULT ''"
         )
     conn.commit()
 
@@ -151,15 +172,85 @@ def insert_document(
 
 
 def delete_documents(conn: sqlite3.Connection, doc_ids: list[str]) -> None:
-    """Remove document rows and their PII-registry rows (datagen re-run support)."""
+    """Remove document rows, their PII-registry rows and doc_text rows (datagen re-run)."""
     conn.executemany("DELETE FROM documents WHERE doc_id = ?", [(d,) for d in doc_ids])
     conn.executemany("DELETE FROM pii_registry WHERE doc_id = ?", [(d,) for d in doc_ids])
+    conn.executemany("DELETE FROM doc_text WHERE doc_id = ?", [(d,) for d in doc_ids])
     conn.commit()
 
 
 def get_document(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
     """Fetch one document by its natural key ``doc_id``."""
     return conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+
+
+def list_pending_documents(
+    conn: sqlite3.Connection,
+    limit: int | None = None,
+    doc_type: str | None = None,
+) -> list[sqlite3.Row]:
+    """Documents awaiting parsing, in ``doc_id`` order (M2 ingest runner).
+
+    ``doc_type`` filters on ``documents.doc_type`` — note datagen leaves that
+    column NULL by design (the pipeline classifies in M3), so a type filter only
+    matches documents that were typed upstream; pass ``None`` for all pending docs.
+    """
+    sql = "SELECT * FROM documents WHERE parse_status = 'pending'"
+    params: list[object] = []
+    if doc_type is not None:
+        sql += " AND doc_type = ?"
+        params.append(doc_type)
+    sql += " ORDER BY doc_id"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return conn.execute(sql, params).fetchall()
+
+
+def update_parse_result(
+    conn: sqlite3.Connection, doc_id: str, parse_status: str, reason: str = ""
+) -> None:
+    """Record the parse outcome (and failure reason) for one document (M2, §4.4)."""
+    conn.execute(
+        "UPDATE documents SET parse_status = ?, parse_error_reason = ? WHERE doc_id = ?",
+        (parse_status, reason, doc_id),
+    )
+    conn.commit()
+
+
+# --- doc_text (parse + redaction output, M2) ---------------------------------
+
+
+def upsert_doc_text(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    raw_text: str,
+    redacted_text: str,
+    redaction_report_json: str,
+) -> None:
+    """Insert or replace the parse/redaction output for one document.
+
+    ``raw_text`` is the ORIGINAL extracted text — retained here (local SQLite
+    only) for audit/re-processing; the M4 review queue displays ``redacted_text``
+    per the privacy-first design (§4.5). ``redacted_text`` is what M3 feeds the
+    LLM; ``redaction_report_json`` is the per-doc redaction report (§4.5).
+    """
+    conn.execute(
+        "INSERT INTO doc_text (doc_id, raw_text, redacted_text, redaction_report_json)"
+        " VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(doc_id) DO UPDATE SET"
+        " raw_text = excluded.raw_text,"
+        " redacted_text = excluded.redacted_text,"
+        " redaction_report_json = excluded.redaction_report_json,"
+        " redacted_at = datetime('now')",
+        (doc_id, raw_text, redacted_text, redaction_report_json),
+    )
+    conn.commit()
+
+
+def get_doc_text(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
+    """Fetch the parse/redaction record for one document (raw + redacted + report)."""
+    return conn.execute("SELECT * FROM doc_text WHERE doc_id = ?", (doc_id,)).fetchone()
 
 
 # --- feedback ----------------------------------------------------------------

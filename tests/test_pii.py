@@ -1,0 +1,250 @@
+"""M2 PII redaction tests (DESIGN.md §4.5): rule channel, union with LLM channel,
+typed tokens, redaction report, and the zero-leak assertion primitive.
+
+All LLM interaction is mocked — no endpoint, no network.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from docintell.pii import (
+    SPAN_TOKENS,
+    HttpPiiLlmClient,
+    LlmSpan,
+    MockPiiLlmClient,
+    apply_rule_channel,
+    assert_no_leak,
+    redact_text,
+)
+
+SAMPLE = """\
+CLAIM FORM
+Patient Name:
+Alice Smith
+Date of Birth:
+1990-01-01
+Policy Number:
+POL-12345678
+Insurance ID:
+INS-7654321
+MRN:
+MRN-123456
+Phone: 555-1234
+Email: alice.smith@mail.example
+Address: 123 Maple Avenue, Springfield
+Provider:
+Dr. Quintero, Cedar Point Health Center
+"""
+
+
+# --- rule channel: every span type -----------------------------------------------
+
+
+def test_rule_channel_catches_every_span_type() -> None:
+    redacted, hits = apply_rule_channel(SAMPLE)
+    for token in SPAN_TOKENS.values():
+        assert token in redacted, f"missing token {token}"
+    # values removed, types kept
+    for value in [
+        "Alice Smith",
+        "1990-01-01",
+        "POL-12345678",
+        "INS-7654321",
+        "MRN-123456",
+        "555-1234",
+        "alice.smith@mail.example",
+        "123 Maple Avenue, Springfield",
+        "Dr. Quintero",
+    ]:
+        assert value not in redacted, f"value leaked: {value}"
+    got_types = {h.span_type for h in hits}
+    assert got_types == {"NAME", "DOB", "ID_NO", "MRN", "PHONE", "EMAIL", "ADDRESS"}
+
+
+def test_rule_channel_dob_format_anomalies() -> None:
+    for line, value in [
+        ("Date of Birth: 02/11/1977", "02/11/1977"),
+        ("Date of Birth: 12-03-1985", "12-03-1985"),  # mixed separators
+        ("Date of Birth: Apr 4, 1982", "Apr 4, 1982"),
+        ("DOB: 1977/02/11", "1977/02/11"),
+        ("Date of Birth: December 4, 1982", "December 4, 1982"),
+    ]:
+        redacted, _ = apply_rule_channel(line)
+        assert "[DOB]" in redacted, line
+        assert value not in redacted, line
+
+
+def test_rule_channel_keeps_non_dob_dates() -> None:
+    # Only patient DOB is PII; claim/service dates stay extractable for M3.
+    redacted, _ = apply_rule_channel("Claim Date:\n2026-03-10\nService To: 03/10/2026")
+    assert "2026-03-10" in redacted
+    assert "03/10/2026" in redacted
+
+
+def test_rule_name_dictionary_is_a_subset() -> None:
+    # Dictionary names (docintell/names.py) are caught...
+    redacted, _ = apply_rule_channel("Patient: Alice Smith")
+    assert "[NAME]" in redacted
+    # ...while datagen-pool names are NOT (subset-style dictionary; the LLM
+    # channel demonstrably adds value — DESIGN.md §4.5).
+    redacted, _ = apply_rule_channel("Patient: Karl Osei")
+    assert "Karl Osei" in redacted
+    assert "[NAME]" not in redacted
+
+
+def test_rule_provider_titles() -> None:
+    redacted, _ = apply_rule_channel("Provider: Dr. Kowalski, Cedar Point Health Center")
+    assert "[NAME]" in redacted
+    assert "Dr. Kowalski" not in redacted
+    redacted, _ = apply_rule_channel("Seen by NP Rasmussen")
+    assert "NP Rasmussen" not in redacted
+
+
+# --- union behaviour with the LLM channel -----------------------------------------
+
+
+def test_union_llm_catches_what_rules_miss() -> None:
+    text = "Guardian Elena Castellanos accompanied the patient; call 555-9999."
+    rule_only, _ = apply_rule_channel(text)
+    assert "Elena Castellanos" in rule_only  # rule channel misses it (subset dict)
+
+    mock = MockPiiLlmClient(
+        spans=[LlmSpan(value="Elena Castellanos", span_type="NAME")]
+    )
+    result = redact_text(text, llm_client=mock)
+    assert "Elena Castellanos" not in result.redacted_text
+    assert "[NAME]" in result.redacted_text
+    report = result.report(channels={"rule": True, "llm": True})
+    assert report["by_channel"]["llm"] == 1
+    assert report["hits_total"] >= 1
+
+
+def test_union_whitespace_split_value_redacted() -> None:
+    # PDF line wrapping splits the value across lines; matching is whitespace-
+    # insensitive so the wrapped occurrence is still redacted.
+    text = "Guardian Hassan\nBarrera accompanied the patient to the visit."
+    mock = MockPiiLlmClient(spans=[LlmSpan(value="Hassan Barrera", span_type="NAME")])
+    result = redact_text(text, llm_client=mock)
+    assert "Hassan" not in result.redacted_text
+    assert "Barrera" not in result.redacted_text
+    assert "[NAME]" in result.redacted_text
+
+
+def test_union_llm_value_already_rule_redacted_counts_unmatched() -> None:
+    text = "Policy Number:\nPOL-12345678"
+    mock = MockPiiLlmClient(spans=[LlmSpan(value="POL-12345678", span_type="ID_NO")])
+    result = redact_text(text, llm_client=mock)
+    assert result.redacted_text.count("[ID-NO]") == 1  # no double redaction
+    assert result.llm_unmatched == ["POL-12345678"]
+    assert result.report(channels={"rule": True, "llm": True})["llm_values_unmatched"] == 1
+
+
+def test_union_multiple_occurrences_all_redacted() -> None:
+    text = "Karl Osei signed. Karl Osei witnessed. Front desk called Karl Osei."
+    mock = MockPiiLlmClient(spans=[LlmSpan(value="Karl Osei", span_type="NAME")])
+    result = redact_text(text, llm_client=mock)
+    assert result.redacted_text.count("[NAME]") == 3
+    assert "Karl Osei" not in result.redacted_text
+
+
+# --- LLM client defensive parsing ---------------------------------------------------
+
+
+def _llm_client(content: object) -> HttpPiiLlmClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": content}}]}
+        )
+
+    return HttpPiiLlmClient(
+        base_url="http://llm.test/v1", model="m", transport=httpx.MockTransport(handler)
+    )
+
+
+def test_llm_client_parses_fenced_json() -> None:
+    client = _llm_client(
+        '```json\n{"items": [{"value": "Alice Smith", "type": "NAME"},'
+        ' {"value": "555-1234", "type": "PHONE"}]}\n```'
+    )
+    spans = client.find_pii("Alice Smith called 555-1234.")
+    assert {s.value for s in spans} == {"Alice Smith", "555-1234"}
+    assert {s.span_type for s in spans} == {"NAME", "PHONE"}
+
+
+def test_llm_client_defensive_on_garbage() -> None:
+    assert _llm_client("I cannot find any PII here, sorry!").find_pii("x") == []
+    assert _llm_client('{"items": "not a list"}').find_pii("x") == []
+    assert _llm_client(
+        '{"items": [{"value": "x", "type": "SOCIAL_SECURITY"}]}'
+    ).find_pii("x") == []  # unknown type skipped
+    assert _llm_client("").find_pii("x") == []
+
+
+def test_llm_client_transport_error_is_empty_not_crash() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = HttpPiiLlmClient(
+        base_url="http://llm.test/v1", model="m", transport=httpx.MockTransport(handler)
+    )
+    assert client.find_pii("Alice Smith") == []
+
+
+# --- redaction report -----------------------------------------------------------------
+
+
+def test_report_structure_has_no_values() -> None:
+    mock = MockPiiLlmClient(spans=[LlmSpan(value="Alice Smith", span_type="NAME")])
+    result = redact_text(SAMPLE, llm_client=mock)
+    report = result.report(channels={"rule": True, "llm": True})
+    assert set(report) >= {
+        "channels",
+        "hits_total",
+        "by_channel",
+        "by_span_type",
+        "llm_values_unmatched",
+        "hits",
+    }
+    assert report["by_channel"]["rule"] >= 7
+    assert report["by_channel"]["llm"] == 0  # already rule-redacted → unmatched
+    assert "Alice Smith" not in json.dumps(report)  # report carries NO PII values
+    assert report["by_span_type"]["ID_NO"] == 2
+
+
+# --- zero-leak assertion primitive (§4.5) -----------------------------------------------
+
+
+def test_assert_no_leak_clean_text() -> None:
+    assert assert_no_leak("All clean: [NAME] [DOB] [ID-NO]", []) == []
+    assert assert_no_leak("[NAME] wrote this.", [("NAME", "Alice Smith")]) == []
+
+
+def test_assert_no_leak_catches_leaked_value() -> None:
+    violations = assert_no_leak("Patient Alice Smith was seen.", [("NAME", "Alice Smith")])
+    assert violations == [{"span_type": "NAME", "value": "Alice Smith"}]
+
+
+def test_assert_no_leak_whitespace_split_variant() -> None:
+    # Line-wrapped leak must still be caught (whitespace-insensitive).
+    payload = "Guardian Hassan\nBarrera signed the form."
+    violations = assert_no_leak(payload, [("NAME", "Hassan Barrera")])
+    assert violations == [{"span_type": "NAME", "value": "Hassan Barrera"}]
+
+
+def test_assert_no_leak_accepts_dicts_and_tuples() -> None:
+    row = {"span_type": "PHONE", "value": "555-1234"}
+    assert assert_no_leak("call 555-1234 now", [row]) == [
+        {"span_type": "PHONE", "value": "555-1234"}
+    ]
+    assert assert_no_leak("call 555-1234 now", ["555-1234"]) == [
+        {"span_type": "", "value": "555-1234"}
+    ]
+
+
+@pytest.mark.parametrize("bad", [None, 123, b"bytes"])
+def test_assert_no_leak_ignores_non_strings(bad: object) -> None:
+    assert assert_no_leak("clean text", [bad]) == []  # type: ignore[list-item]

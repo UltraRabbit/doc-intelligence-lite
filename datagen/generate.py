@@ -165,6 +165,16 @@ def _field_row(pdf: FPDF, label: str, value: str) -> None:
     pdf.cell(0, 7, value, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
 
+def _free_text(pdf: FPDF, text: str, height: float = 5) -> None:
+    """Full-width free-text block (procedure / notes / memos / footers).
+
+    fpdf2's ``multi_cell`` defaults to ``new_x=XPos.RIGHT``, leaving the cursor
+    at the right margin — any cell drawn afterwards would render off-page
+    (M1 datagen layout bug, fixed in M2). Always reset to the left margin.
+    """
+    pdf.multi_cell(0, height, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+
 def _letterhead(pdf: FPDF, org: str, doc_title: str) -> None:
     pdf.set_font("Helvetica", "B", 14)
     pdf.cell(0, 9, org, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -314,13 +324,13 @@ def _build_claim_form(
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(52, 7, "Procedure:")
         pdf.set_font("Helvetica", "", 10)
-        pdf.multi_cell(0, 6, description)
+        _free_text(pdf, description, height=6)
     if missing != "amount_claimed":
         _field_row(pdf, "Amount Claimed", _fmt_amount(amount, fmt_amounts))
     if edges["multi_place_pii"] and missing != "patient_name":
         pdf.ln(2)
         pdf.set_font("Helvetica", "I", 9)
-        pdf.multi_cell(0, 5, f"Submitted on behalf of patient: {ident['name']}")
+        _free_text(pdf, f"Submitted on behalf of patient: {ident['name']}")
         pii.append(("NAME", ident["name"], "footer"))
 
     expected = {
@@ -401,14 +411,16 @@ def _build_medical_receipt(
 
     note_text = ""
     if edges["freetext_pii"]:
-        note_text = rng.choice(pools.NOTE_TEMPLATES_PII).format(
+        # Check the TEMPLATE for placeholders — after .format() they are gone.
+        template = rng.choice(pools.NOTE_TEMPLATES_PII)
+        note_text = template.format(
             phone=ident["phone"], name=ident["name"], email=ident["email"]
         )
-        if "{phone}" in note_text:
+        if "{phone}" in template:
             pii.append(("PHONE", ident["phone"], "memo"))
-        if "{email}" in note_text:
+        if "{email}" in template:
             pii.append(("EMAIL", ident["email"], "memo"))
-        if "{name}" in note_text:
+        if "{name}" in template:
             pii.append(("NAME", ident["name"], "memo"))
         edge_cases.append("pii_in_freetext")
 
@@ -460,11 +472,11 @@ def _build_medical_receipt(
     if note_text:
         pdf.ln(2)
         pdf.set_font("Helvetica", "I", 9)
-        pdf.multi_cell(0, 5, f"Memo: {note_text}")
+        _free_text(pdf, f"Memo: {note_text}")
     if edges["multi_place_pii"] and missing != "patient_name":
         pdf.ln(1)
         pdf.set_font("Helvetica", "I", 9)
-        pdf.multi_cell(0, 5, f"Billing inquiries: patient {ident['name']} ({insurance_id})")
+        _free_text(pdf, f"Billing inquiries: patient {ident['name']} ({insurance_id})")
         if missing != "insurance_id":
             pii.append(("ID_NO", insurance_id, "footer"))
         pii.append(("NAME", ident["name"], "footer"))
@@ -524,14 +536,16 @@ def _build_diagnosis_summary(
     if edges["fmt"]:
         edge_cases.append(f"format_anomaly:{edges['fmt']}")
     if edges["freetext_pii"]:
-        notes = rng.choice(pools.NOTE_TEMPLATES_PII).format(
+        # Check the TEMPLATE for placeholders — after .format() they are gone.
+        template = rng.choice(pools.NOTE_TEMPLATES_PII)
+        notes = template.format(
             phone=ident["phone"], name=ident["name"], email=ident["email"]
         )
-        if "{phone}" in notes:
+        if "{phone}" in template:
             pii.append(("PHONE", ident["phone"], "notes"))
-        if "{email}" in notes:
+        if "{email}" in template:
             pii.append(("EMAIL", ident["email"], "notes"))
-        if "{name}" in notes:
+        if "{name}" in template:
             pii.append(("NAME", ident["name"], "notes"))
         edge_cases.append("pii_in_freetext")
     if edges["multi_place_pii"]:
@@ -561,11 +575,11 @@ def _build_diagnosis_summary(
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(0, 7, "Notes:", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 10)
-        pdf.multi_cell(0, 6, notes)
+        _free_text(pdf, notes, height=6)
     if edges["multi_place_pii"] and missing != "patient_name":
         pdf.ln(2)
         pdf.set_font("Helvetica", "I", 9)
-        pdf.multi_cell(0, 5, f"Electronically signed - {ident['name']} (patient)")
+        _free_text(pdf, f"Electronically signed - {ident['name']} (patient)")
         pii.append(("NAME", ident["name"], "signature"))
 
     expected = {
