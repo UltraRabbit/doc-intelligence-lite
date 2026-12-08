@@ -5,6 +5,9 @@ consistent with the "lite" positioning. Tables:
 
 - ``documents``     — ingested documents (doc_type nullable until classified)
 - ``extractions``   — extraction/classification/summary results + routing outcome
+                      (M3: ``status`` ∈ 'extracted' | 'schema_error' | 'skipped';
+                      ``llm_payload_log`` records the actual request payloads,
+                      retry history and zero-leak-violation records (§4.5/§4.6))
 - ``review_items``  — human review queue (pending/approved/corrected/rejected)
 - ``feedback``      — corrections written back from review, feeding the eval loop
 - ``pii_registry``  — datagen PII injection ledger = ground truth for PII eval (§4.3)
@@ -123,6 +126,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "parse_error_reason" not in cols:  # M2: why a document degraded to parse_error
         conn.execute(
             "ALTER TABLE documents ADD COLUMN parse_error_reason TEXT NOT NULL DEFAULT ''"
+        )
+    ext_cols = {row["name"] for row in conn.execute("PRAGMA table_info(extractions)")}
+    if "extraction_error_reason" not in ext_cols:  # M3: why extraction/schema failed
+        conn.execute(
+            "ALTER TABLE extractions ADD COLUMN extraction_error_reason"
+            " TEXT NOT NULL DEFAULT ''"
         )
     conn.commit()
 
@@ -251,6 +260,129 @@ def upsert_doc_text(
 def get_doc_text(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
     """Fetch the parse/redaction record for one document (raw + redacted + report)."""
     return conn.execute("SELECT * FROM doc_text WHERE doc_id = ?", (doc_id,)).fetchone()
+
+
+# --- extractions (M3) ----------------------------------------------------------
+
+
+def upsert_extraction(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    *,
+    doc_type: str | None = None,
+    fields_json: str = "{}",
+    summary: str = "",
+    self_confidence: float | None = None,
+    merged_confidence: float | None = None,
+    route_decision: str | None = None,
+    degrade_reasons_json: str = "[]",
+    llm_payload_log: str = "",
+    status: str = "extracted",
+    extraction_error_reason: str = "",
+) -> int:
+    """Insert or update the extraction row for one document (idempotent by doc_id).
+
+    M3 statuses: ``'extracted'`` (success, ``fields_json`` holds the NORMALIZED
+    fields), ``'schema_error'`` (retries exhausted — review queue in M4;
+    ``extraction_error_reason`` explains), ``'skipped'`` (no redacted text /
+    not parsed yet — retried on the next run). ``merged_confidence`` /
+    ``route_decision`` / ``degrade_reasons_json`` stay at their M3 defaults
+    (merged = self_confidence, routing NULL) until M4.
+    """
+    existing = conn.execute(
+        "SELECT id FROM extractions WHERE doc_id = ?", (doc_id,)
+    ).fetchone()
+    if existing is not None:
+        conn.execute(
+            "UPDATE extractions SET doc_type = ?, fields_json = ?, summary = ?,"
+            " self_confidence = ?, merged_confidence = ?, route_decision = ?,"
+            " degrade_reasons_json = ?, llm_payload_log = ?, status = ?,"
+            " extraction_error_reason = ? WHERE doc_id = ?",
+            (
+                doc_type,
+                fields_json,
+                summary,
+                self_confidence,
+                merged_confidence,
+                route_decision,
+                degrade_reasons_json,
+                llm_payload_log,
+                status,
+                extraction_error_reason,
+                doc_id,
+            ),
+        )
+        conn.commit()
+        return int(existing["id"])
+    cur = conn.execute(
+        "INSERT INTO extractions (doc_id, doc_type, fields_json, summary,"
+        " self_confidence, merged_confidence, route_decision, degrade_reasons_json,"
+        " llm_payload_log, status, extraction_error_reason)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            doc_id,
+            doc_type,
+            fields_json,
+            summary,
+            self_confidence,
+            merged_confidence,
+            route_decision,
+            degrade_reasons_json,
+            llm_payload_log,
+            status,
+            extraction_error_reason,
+        ),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def get_extraction(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
+    """Fetch the extraction row for one document (NULL when never processed)."""
+    return conn.execute(
+        "SELECT * FROM extractions WHERE doc_id = ?", (doc_id,)
+    ).fetchone()
+
+
+def list_unextracted_documents(
+    conn: sqlite3.Connection,
+    limit: int | None = None,
+    doc_type: str | None = None,
+) -> list[sqlite3.Row]:
+    """Parsed documents awaiting extraction, in ``doc_id`` order (M3 runner).
+
+    Selection: ``parse_status = 'parsed'`` AND (no ``extractions`` row OR the
+    existing row has ``status = 'skipped'`` — a skipped doc becomes eligible
+    again once its text is available, e.g. after a re-ingest). ``'extracted'``
+    and ``'schema_error'`` rows are final for M3 (schema_error goes to the M4
+    review queue). ``doc_type`` filters by the datagen doc_id prefix
+    (CF/MR/DS) because ``documents.doc_type`` is NULL by design until M3
+    classifies the document.
+    """
+    sql = (
+        "SELECT d.* FROM documents d LEFT JOIN extractions e ON e.doc_id = d.doc_id"
+        " WHERE d.parse_status = 'parsed' AND (e.id IS NULL OR e.status = 'skipped')"
+    )
+    params: list[object] = []
+    if doc_type is not None:
+        sql += " AND d.doc_id LIKE ?"
+        params.append(_DOC_ID_PREFIXES.get(doc_type, "") + "-%")
+    sql += " ORDER BY d.doc_id"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return conn.execute(sql, params).fetchall()
+
+
+# datagen doc_id prefix per type (datagen.generate.DOC_ID_PREFIX, mirrored here
+# so the store does not depend on the datagen package).
+_DOC_ID_PREFIXES = {"CLAIM_FORM": "CF", "MEDICAL_RECEIPT": "MR", "DIAGNOSIS_SUMMARY": "DS"}
+
+
+def update_document_doc_type(conn: sqlite3.Connection, doc_id: str, doc_type: str) -> None:
+    """Write back the M3-classified document type (``documents.doc_type``)."""
+    conn.execute("UPDATE documents SET doc_type = ? WHERE doc_id = ?", (doc_type, doc_id))
+    conn.commit()
 
 
 # --- feedback ----------------------------------------------------------------
