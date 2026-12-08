@@ -1,0 +1,22 @@
+# Internal planning doc — never committed (same rule as CS1)
+DESIGN.md
+
+# Secrets / environment
+.env
+
+# uv-managed caches and interpreters (kept inside repo dir per environment setup)
+.uv-cache/
+.uv-python/
+.venv/
+
+# Data & generated artifacts
+data/
+eval/reports/
+
+# Python
+__pycache__/
+*.pyc
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
