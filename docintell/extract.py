@@ -26,7 +26,12 @@ claim document types AND extracts its fields AND writes a summary:
 Runner (idempotent by ``extractions.status``):
 
     uv run python -m docintell.extract [--limit N] [--doc-type CLAIM_FORM]
+                                       [--gold [--gold-dir PATH]]
                                        [--db PATH] [--mock]
+
+``--gold`` (M5) restricts extraction to the gold-manifest doc_ids
+(``docintell.goldset``) — the evaluation run processes exactly the 90 gold
+docs, not the full 300-doc corpus.
 """
 
 from __future__ import annotations
@@ -40,7 +45,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from docintell import normalize, pii, store
+from docintell import goldset, normalize, pii, store
 from docintell.config import Settings
 from docintell.llm import HttpLlmClient, LlmClient, MockLlmClient, extract_json_object
 from docintell.schemas import ExtractionResponse
@@ -343,14 +348,21 @@ def run_extract(
     client: LlmClient,
     limit: int | None = None,
     doc_type: str | None = None,
+    doc_ids: Sequence[str] | None = None,
 ) -> dict:
     """Process parsed-but-unextracted documents; returns the runner summary dict.
 
     Idempotent: only documents with no extractions row or a 'skipped' row are
     selected (``store.list_unextracted_documents``); re-running processes 0 docs
     once every parsed document has an 'extracted' / 'schema_error' row.
+
+    M5: ``doc_ids`` restricts the run to a subset (the ``--gold`` flag passes
+    the gold-manifest doc_ids) — selection order stays ``doc_id`` order.
     """
     rows = store.list_unextracted_documents(conn, limit=limit, doc_type=doc_type)
+    if doc_ids is not None:
+        wanted = set(doc_ids)
+        rows = [row for row in rows if row["doc_id"] in wanted]
     summary: dict = {
         "processed": 0,
         "extracted": 0,
@@ -443,6 +455,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="use a canned MockLlmClient (offline smoke run; no endpoint needed)",
     )
+    parser.add_argument(
+        "--gold",
+        action="store_true",
+        help="restrict extraction to the gold-manifest doc_ids (eval/gold/; M5)",
+    )
+    parser.add_argument(
+        "--gold-dir",
+        default=goldset.DEFAULT_GOLD_DIR,
+        help="gold-set directory (default: eval/gold)",
+    )
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -468,9 +490,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    gold_doc_ids: list[str] | None = None
+    if args.gold:
+        gold_doc_ids = goldset.load_gold_doc_ids(args.gold_dir)
+        print(f"gold targeting: {len(gold_doc_ids)} doc_ids from {args.gold_dir}")
+
     conn = store.init_db(db_path)
     try:
-        summary = run_extract(conn, client=client, limit=args.limit, doc_type=args.doc_type)
+        summary = run_extract(
+            conn,
+            client=client,
+            limit=args.limit,
+            doc_type=args.doc_type,
+            doc_ids=gold_doc_ids,
+        )
     finally:
         conn.close()
     _print_summary(summary)

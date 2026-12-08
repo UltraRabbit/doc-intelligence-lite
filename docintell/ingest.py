@@ -17,9 +17,15 @@ is re-redacted from its stored ``raw_text`` (updated: ``redacted_text``,
 ``redaction_report_json``, ``redacted_at``), e.g. after a redaction-policy
 change. Idempotent; ``documents.parse_status`` and the PDFs are untouched.
 
+``--gold`` (M5) restricts the run to the gold-manifest doc_ids (eval/gold/,
+via ``docintell.goldset``) — e.g. ``--redact-only --llm --gold`` re-runs the
+redaction WITH the LLM channel for exactly the evaluation set, closing the
+rule-channel-only NAME gap for gold docs before extraction.
+
 Usage:
     uv run python -m docintell.ingest [--limit N] [--doc-type CLAIM_FORM]
-                                      [--llm | --no-llm] [--redact-only] [--db PATH]
+                                      [--llm | --no-llm] [--redact-only]
+                                      [--gold [--gold-dir PATH]] [--db PATH]
 """
 
 from __future__ import annotations
@@ -27,9 +33,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
-from docintell import parse, pii, store
+from docintell import goldset, parse, pii, store
 from docintell.config import Settings
 
 
@@ -99,6 +106,7 @@ def run_redact_only(
     pii_llm_client: pii.PiiLlmClient | None = None,
     limit: int | None = None,
     doc_type: str | None = None,
+    doc_ids: Sequence[str] | None = None,
 ) -> dict:
     """Re-redact stored ``doc_text.raw_text`` for all parsed docs — NO re-parsing.
 
@@ -107,8 +115,15 @@ def run_redact_only(
     text instead of re-parsing PDFs. Updates ``redacted_text``,
     ``redaction_report_json`` and ``redacted_at`` per doc;
     ``documents.parse_status`` is untouched. Idempotent.
+
+    M5: ``doc_ids`` restricts the re-redaction to a subset (the ``--gold``
+    flag passes the gold-manifest doc_ids) — e.g. closing the LLM-channel gap
+    for exactly the evaluation set without touching the other 210+ docs.
     """
     rows = store.list_doc_text(conn, limit=limit, doc_type=doc_type)
+    if doc_ids is not None:
+        wanted = set(doc_ids)
+        rows = [row for row in rows if row["doc_id"] in wanted]
     summary: dict = {
         "processed": len(rows),
         "redaction": {
@@ -188,6 +203,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="re-redact stored doc_text rows from raw_text (no re-parsing; M4.5)",
     )
+    parser.add_argument(
+        "--gold",
+        action="store_true",
+        help="restrict the run to the gold-manifest doc_ids (eval/gold/; M5)",
+    )
+    parser.add_argument(
+        "--gold-dir",
+        default=goldset.DEFAULT_GOLD_DIR,
+        help="gold-set directory (default: eval/gold)",
+    )
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -213,6 +238,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("warning: PII_LLM enabled but LLM_BASE_URL unset — rule channel only")
 
+    gold_doc_ids: list[str] | None = None
+    if args.gold:
+        gold_doc_ids = goldset.load_gold_doc_ids(args.gold_dir)
+        print(f"gold targeting: {len(gold_doc_ids)} doc_ids from {args.gold_dir}")
+
     conn = store.init_db(db_path)
     if args.redact_only:
         # M4.5: re-redaction path — no parsing, no OCR client needed.
@@ -222,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
                 pii_llm_client=pii_llm_client,
                 limit=args.limit,
                 doc_type=args.doc_type,
+                doc_ids=gold_doc_ids,
             )
         finally:
             conn.close()
