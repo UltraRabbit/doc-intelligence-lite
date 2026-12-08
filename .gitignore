@@ -11,6 +11,7 @@ DESIGN.md
 
 # Data & generated artifacts
 data/
+eval/gold/
 eval/reports/
 
 # Python

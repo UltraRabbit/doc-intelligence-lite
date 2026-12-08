@@ -12,18 +12,25 @@ consistent with the "lite" positioning. Tables:
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    doc_id       TEXT NOT NULL UNIQUE,
-    doc_type     TEXT,                -- NULL until classified (CLAIM_FORM / MEDICAL_RECEIPT
-                                      -- / DIAGNOSIS_SUMMARY, DESIGN.md §4.2)
-    file_path    TEXT NOT NULL,
-    parse_status TEXT NOT NULL DEFAULT 'pending',
-    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id          TEXT NOT NULL UNIQUE,
+    doc_type        TEXT,                -- NULL until classified (CLAIM_FORM / MEDICAL_RECEIPT
+                                         -- / DIAGNOSIS_SUMMARY, DESIGN.md §4.2).
+                                         -- datagen deliberately leaves this NULL to simulate
+                                         -- real intake: the pipeline must classify the doc.
+    file_path       TEXT NOT NULL,
+    parse_status    TEXT NOT NULL DEFAULT 'pending',
+    is_scanned      INTEGER NOT NULL DEFAULT 0,  -- image-only "scan" subset (DESIGN.md §4.3/§4.4)
+    edge_cases_json TEXT NOT NULL DEFAULT '[]',  -- injected edge-case markers, e.g.
+                                         -- ["missing_required:provider_name", "scanned"] (§4.3)
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS extractions (
@@ -87,10 +94,23 @@ def get_conn(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the initial schema (idempotent, M0 DBs may predate them)."""
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(documents)")}
+    if "is_scanned" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN is_scanned INTEGER NOT NULL DEFAULT 0")
+    if "edge_cases_json" not in cols:
+        conn.execute(
+            "ALTER TABLE documents ADD COLUMN edge_cases_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    conn.commit()
+
+
 def init_db(path: str | Path) -> sqlite3.Connection:
     """Create all tables and indexes if they do not exist; return an open connection."""
     conn = get_conn(path)
     conn.executescript(_SCHEMA)
+    _migrate(conn)
     conn.commit()
     return conn
 
@@ -104,14 +124,37 @@ def insert_document(
     file_path: str,
     doc_type: str | None = None,
     parse_status: str = "pending",
+    is_scanned: bool = False,
+    edge_cases: list[str] | None = None,
 ) -> int:
-    """Insert a document row; returns the row id."""
+    """Insert a document row; returns the row id.
+
+    ``doc_type`` stays NULL by design at intake (datagen knows the true type but the
+    pipeline must classify it — DESIGN.md §4.6/§4.9); gold expectations live in the
+    eval gold files instead. ``edge_cases`` are the injected datagen edge-case markers
+    (DESIGN.md §4.3), stored as a JSON array for router/eval assertions.
+    """
     cur = conn.execute(
-        "INSERT INTO documents (doc_id, doc_type, file_path, parse_status) VALUES (?, ?, ?, ?)",
-        (doc_id, doc_type, file_path, parse_status),
+        "INSERT INTO documents (doc_id, doc_type, file_path, parse_status, is_scanned,"
+        " edge_cases_json) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            doc_id,
+            doc_type,
+            file_path,
+            parse_status,
+            int(is_scanned),
+            json.dumps(edge_cases or []),
+        ),
     )
     conn.commit()
     return int(cur.lastrowid)
+
+
+def delete_documents(conn: sqlite3.Connection, doc_ids: list[str]) -> None:
+    """Remove document rows and their PII-registry rows (datagen re-run support)."""
+    conn.executemany("DELETE FROM documents WHERE doc_id = ?", [(d,) for d in doc_ids])
+    conn.executemany("DELETE FROM pii_registry WHERE doc_id = ?", [(d,) for d in doc_ids])
+    conn.commit()
 
 
 def get_document(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row | None:
@@ -143,4 +186,41 @@ def get_feedback_for_doc(conn: sqlite3.Connection, doc_id: str) -> list[sqlite3.
     """All feedback rows for a document, oldest first."""
     return conn.execute(
         "SELECT * FROM feedback WHERE doc_id = ? ORDER BY id", (doc_id,)
+    ).fetchall()
+
+
+# --- pii_registry (datagen injection ledger, DESIGN.md §4.3/§4.5) ----------
+
+
+def insert_pii_registry(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    span_type: str,
+    value: str,
+    location: str = "",
+) -> int:
+    """Register one injected PII occurrence; ``location`` names the field/section it appears in."""
+    cur = conn.execute(
+        "INSERT INTO pii_registry (doc_id, span_type, value, location) VALUES (?, ?, ?, ?)",
+        (doc_id, span_type, value, location),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def insert_pii_registry_many(
+    conn: sqlite3.Connection, rows: Sequence[tuple[str, str, str, str]]
+) -> None:
+    """Bulk-register PII occurrences as ``(doc_id, span_type, value, location)`` tuples."""
+    conn.executemany(
+        "INSERT INTO pii_registry (doc_id, span_type, value, location) VALUES (?, ?, ?, ?)",
+        list(rows),
+    )
+    conn.commit()
+
+
+def get_pii_registry_for_doc(conn: sqlite3.Connection, doc_id: str) -> list[sqlite3.Row]:
+    """All PII-registry rows for one document, in insertion order."""
+    return conn.execute(
+        "SELECT * FROM pii_registry WHERE doc_id = ? ORDER BY id", (doc_id,)
     ).fetchall()
