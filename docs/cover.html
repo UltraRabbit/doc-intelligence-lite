@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Doc Intelligence Lite — cover</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { background:#05070f; }
+  body { font-family:-apple-system,"SF Pro Display","Segoe UI",Helvetica,Arial,sans-serif; color:#e6eaf2; }
+  .stage { position:relative; width:1920px; height:1440px; overflow:hidden;
+           background:linear-gradient(135deg,#070b18 0%,#0c142c 52%,#141c3d 100%); }
+  .grid-bg { position:absolute; inset:0;
+             background-image:radial-gradient(rgba(148,163,184,.14) 1px, transparent 1.4px);
+             background-size:34px 34px; opacity:.5; }
+  .glow-a { position:absolute; width:900px; height:900px; left:-260px; top:-320px; border-radius:50%;
+            background:radial-gradient(circle, rgba(34,211,238,.16), transparent 62%); }
+  .glow-b { position:absolute; width:1100px; height:1100px; right:-380px; bottom:-460px; border-radius:50%;
+            background:radial-gradient(circle, rgba(139,92,246,.17), transparent 62%); }
+  .glow-c { position:absolute; width:700px; height:700px; right:180px; top:-260px; border-radius:50%;
+            background:radial-gradient(circle, rgba(245,158,11,.08), transparent 60%); }
+  .wrap { position:relative; padding:48px 64px 40px; height:100%; display:flex; flex-direction:column; justify-content:center; }
+
+  /* header */
+  header { display:flex; justify-content:space-between; align-items:flex-start; }
+  .eyebrow { font-size:15px; letter-spacing:.28em; color:#67e8f9; font-weight:700; }
+  h1 { font-size:62px; font-weight:800; letter-spacing:-.01em; margin-top:10px;
+       background:linear-gradient(92deg,#f8fafc 20%,#a5f3fc 68%,#c4b5fd 100%);
+       -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .tagline { font-size:23px; color:#9fb0c8; margin-top:12px; max-width:1050px; line-height:1.45; }
+  .chips { display:flex; flex-direction:column; gap:12px; align-items:flex-end; padding-top:8px; }
+  .chip { font-size:15px; font-weight:700; letter-spacing:.06em; padding:9px 18px; border-radius:999px; }
+  .chip.amber { color:#fcd34d; border:1px solid rgba(245,158,11,.55); background:rgba(245,158,11,.08); }
+  .chip.cyan  { color:#7dd3fc; border:1px solid rgba(34,211,238,.5);  background:rgba(34,211,238,.07); }
+
+  /* main row */
+  main { display:flex; gap:44px; margin-top:44px; align-items:stretch; }
+
+  /* document mock */
+  .doc { width:560px; flex:0 0 560px; border-radius:22px; padding:30px 32px;
+         background:linear-gradient(180deg, rgba(255,255,255,.055), rgba(255,255,255,.025));
+         border:1px solid rgba(148,163,184,.28); box-shadow:0 30px 70px rgba(0,0,0,.45);
+         display:flex; flex-direction:column; }
+  .doc-head { display:flex; justify-content:space-between; align-items:center; }
+  .doc-title { font-size:19px; font-weight:800; letter-spacing:.08em; color:#dbe4f0; }
+  .doc-sub { font-size:14px; color:#8296b0; margin-top:4px; }
+  .pill-review { font-size:13px; font-weight:800; color:#fda4af; border:1px solid rgba(244,63,94,.55);
+                 background:rgba(244,63,94,.1); padding:6px 12px; border-radius:999px; white-space:nowrap; }
+  .doc-fields { margin-top:24px; display:flex; flex-direction:column; gap:14px; font-size:17px; }
+  .frow { display:flex; align-items:center; gap:12px; }
+  .flabel { width:168px; color:#8ea3bf; font-size:15px; letter-spacing:.02em; }
+  .tok { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:15px; font-weight:700;
+         color:#c4b5fd; background:rgba(139,92,246,.16); border:1px solid rgba(139,92,246,.5);
+         padding:3px 10px; border-radius:7px; }
+  .val { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:16px; color:#a7f3d0; }
+  .val.dim { color:#94a3b8; }
+  .divider { border-top:1px dashed rgba(148,163,184,.3); margin:22px 0 18px; }
+  .doc-lines { font-size:15px; color:#7d90ab; line-height:1.75; font-family:ui-monospace,Menlo,monospace; }
+  .doc-foot { margin-top:auto; padding-top:20px; display:flex; flex-direction:column; gap:10px; }
+  .ok-line { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:700; color:#6ee7b7; }
+  .ok-line svg { flex:0 0 auto; }
+  .foot-note { font-size:14px; color:#7d90ab; }
+
+  /* arrow between doc and pipeline */
+  .link { flex:0 0 74px; display:flex; align-items:center; justify-content:center; }
+
+  /* pipeline */
+  .pipe { flex:1; position:relative; }
+  .pipe-title { font-size:15px; letter-spacing:.24em; color:#8ea3bf; font-weight:700; margin-bottom:18px; }
+  .prow { display:flex; align-items:center; gap:0; }
+  .node { width:322px; height:158px; border-radius:18px; padding:20px 22px; position:relative;
+          background:linear-gradient(180deg, rgba(255,255,255,.06), rgba(255,255,255,.02));
+          border:1px solid rgba(148,163,184,.26); box-shadow:0 16px 40px rgba(0,0,0,.35); }
+  .node .ic { width:44px; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center; margin-bottom:12px; }
+  .node h3 { font-size:21px; font-weight:800; color:#f1f5f9; letter-spacing:.01em; }
+  .node p { font-size:14px; color:#93a6c0; margin-top:6px; line-height:1.45; }
+  .node .tag { position:absolute; top:16px; right:18px; font-size:12px; font-weight:800; letter-spacing:.08em;
+               padding:4px 9px; border-radius:6px; }
+  .n-cyan   .ic { background:rgba(34,211,238,.14);  border:1px solid rgba(34,211,238,.5); }
+  .n-cyan   .tag { color:#67e8f9; background:rgba(34,211,238,.1); }
+  .n-violet .ic { background:rgba(139,92,246,.16); border:1px solid rgba(139,92,246,.55); }
+  .n-violet .tag { color:#c4b5fd; background:rgba(139,92,246,.12); }
+  .n-blue   .ic { background:rgba(96,165,250,.14); border:1px solid rgba(96,165,250,.5); }
+  .n-blue   .tag { color:#93c5fd; background:rgba(96,165,250,.1); }
+  .n-amber  .ic { background:rgba(245,158,11,.14); border:1px solid rgba(245,158,11,.5); }
+  .n-amber  .tag { color:#fcd34d; background:rgba(245,158,11,.1); }
+  .n-rose   .ic { background:rgba(244,63,94,.13);  border:1px solid rgba(244,63,94,.5); }
+  .n-rose   .tag { color:#fda4af; background:rgba(244,63,94,.1); }
+  .n-slate  .ic { background:rgba(148,163,184,.13); border:1px solid rgba(148,163,184,.45); }
+  .n-slate  .tag { color:#cbd5e1; background:rgba(148,163,184,.12); }
+  .harrow { flex:1; display:flex; align-items:center; justify-content:center; min-width:52px; }
+  .varrow { height:56px; display:flex; justify-content:flex-end; padding-right:143px; }
+  .evalbar { margin-top:26px; border-radius:18px; padding:20px 26px; display:flex; align-items:center; gap:22px;
+             background:linear-gradient(90deg, rgba(34,211,238,.09), rgba(139,92,246,.09));
+             border:1px dashed rgba(125,211,252,.5); }
+  .evalbar h3 { font-size:20px; font-weight:800; color:#e0f2fe; white-space:nowrap; }
+  .evalbar p { font-size:15px; color:#9fb0c8; line-height:1.5; }
+
+  /* metrics */
+  .metrics { margin-top:46px; display:grid; grid-template-columns:repeat(5,1fr); gap:26px; }
+  .metric { border-radius:18px; padding:24px 26px; background:rgba(255,255,255,.04);
+            border:1px solid rgba(148,163,184,.22); }
+  .metric .num { font-size:52px; font-weight:800; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+  .metric .lbl { font-size:16px; font-weight:700; color:#cbd5e1; margin-top:6px; }
+  .metric .sub { font-size:13px; color:#7d90ab; margin-top:4px; }
+  .g-cyan   { color:#67e8f9; } .g-green { color:#6ee7b7; } .g-amber { color:#fcd34d; }
+  .g-violet { color:#c4b5fd; } .g-white { color:#f8fafc; }
+
+  /* footer */
+  footer { margin-top:52px; padding:0; display:flex; justify-content:space-between; align-items:center; }
+  .tech { display:flex; gap:10px; }
+  .tchip { font-size:14px; color:#9fb0c8; border:1px solid rgba(148,163,184,.3); border-radius:999px; padding:6px 14px; }
+  .repo { font-size:16px; color:#7dd3fc; font-weight:700; font-family:ui-monospace,Menlo,monospace; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="grid-bg"></div><div class="glow-a"></div><div class="glow-b"></div><div class="glow-c"></div>
+  <div class="wrap">
+
+    <header>
+      <div>
+        <div class="eyebrow">PORTFOLIO · CS3 · DOCUMENT INTELLIGENCE</div>
+        <h1>Doc Intelligence Lite</h1>
+        <div class="tagline">Privacy-first document intelligence for regulated industries —
+        PII is redacted before any model sees it, every low-confidence document gets an exit,
+        and accuracy is measured, not promised.</div>
+      </div>
+      <div class="chips">
+        <div class="chip amber">SAMPLE PROJECT · SYNTHETIC DATA ONLY</div>
+        <div class="chip cyan">BYO LLM · OPENAI-COMPATIBLE</div>
+      </div>
+    </header>
+
+    <main>
+      <!-- stylized redacted document -->
+      <div class="doc">
+        <div class="doc-head">
+          <div>
+            <div class="doc-title">MEDICAL RECEIPT</div>
+            <div class="doc-sub">RCP-2026-19514 · scanned → text</div>
+          </div>
+          <div class="pill-review">HELD FOR REVIEW · 0.50</div>
+        </div>
+        <div class="doc-fields">
+          <div class="frow"><span class="flabel">Patient Name</span><span class="tok">[NAME]</span></div>
+          <div class="frow"><span class="flabel">Insurance ID</span><span class="tok">[ID-NO]</span></div>
+          <div class="frow"><span class="flabel">Service From</span><span class="val">2026-11-13</span></div>
+          <div class="frow"><span class="flabel">Total Claimed</span><span class="val">$1,091.75</span></div>
+        </div>
+        <div class="divider"></div>
+        <div class="doc-lines">
+          5 line items · ECG, labs, Rx fee…<br>
+          contradiction: service_from &gt; service_to<br>
+          → rule cap 0.50 → review queue
+        </div>
+        <div class="doc-foot">
+          <div class="ok-line">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#34d399" stroke-width="2"/><path d="M8 12.5l2.6 2.6L16 9.5" stroke="#34d399" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            0 PII leaked to any LLM call
+          </div>
+          <div class="foot-note">redaction = rule patterns ∪ LLM channel ∪ registry guard, asserted per payload</div>
+        </div>
+      </div>
+
+      <!-- connector -->
+      <div class="link">
+        <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
+          <path d="M8 32h40" stroke="url(#lg)" stroke-width="5" stroke-linecap="round"/>
+          <path d="M38 20l14 12-14 12" stroke="url(#lg)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lg" x1="8" y1="32" x2="52" y2="32"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
+        </svg>
+      </div>
+
+      <!-- pipeline -->
+      <div class="pipe">
+        <div class="pipe-title">PIPELINE</div>
+        <div class="prow">
+          <div class="node n-slate">
+            <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M6 3h9l4 4v14H6z" stroke="#cbd5e1" stroke-width="1.8"/><path d="M14 3v5h5" stroke="#cbd5e1" stroke-width="1.8"/><path d="M9 13h7M9 17h7" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/></svg></div>
+            <div class="tag">01</div><h3>Ingest</h3>
+            <p>300 synthetic docs · 3 types · PII registry auto-labeled by the generator</p>
+          </div>
+          <div class="harrow"><svg width="52" height="24" viewBox="0 0 52 24" fill="none"><path d="M2 12h40M34 5l9 7-9 7" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <div class="node n-cyan">
+            <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="10.5" cy="10.5" r="6.5" stroke="#67e8f9" stroke-width="1.9"/><path d="M15.5 15.5L21 21" stroke="#67e8f9" stroke-width="1.9" stroke-linecap="round"/></svg></div>
+            <div class="tag">02</div><h3>Parse · OCR</h3>
+            <p>text layer or 150-dpi raster → VLM OCR (BYO endpoint), graceful degradation</p>
+          </div>
+          <div class="harrow"><svg width="52" height="24" viewBox="0 0 52 24" fill="none"><path d="M2 12h40M34 5l9 7-9 7" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <div class="node n-violet">
+            <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v6c0 4.4-3 8-7 9-4-1-7-4.6-7-9V6z" stroke="#c4b5fd" stroke-width="1.9" stroke-linejoin="round"/><path d="M9 12l2.2 2.2L15.5 10" stroke="#c4b5fd" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+            <div class="tag">03</div><h3>PII Redaction</h3>
+            <p>dual channel + registry guard → typed tokens; zero-leak assertion per payload</p>
+          </div>
+        </div>
+        <div class="varrow">
+          <svg width="24" height="56" viewBox="0 0 24 56" fill="none"><path d="M12 2v40M5 34l7 9 7-9" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="prow">
+          <div class="node n-rose">
+            <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="3.6" stroke="#fda4af" stroke-width="1.9"/><path d="M5 20c1.4-3.6 4-5.4 7-5.4s5.6 1.8 7 5.4" stroke="#fda4af" stroke-width="1.9" stroke-linecap="round"/></svg></div>
+            <div class="tag">06</div><h3>Review Queue</h3>
+            <p>FastAPI web · approve / correct / reject → corrections feed the feedback set</p>
+          </div>
+          <div class="harrow"><svg width="52" height="24" viewBox="0 0 52 24" fill="none"><path d="M50 12H10M18 5l-9 7 9 7" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <div class="node n-amber">
+            <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 17a8 8 0 1 1 16 0" stroke="#fcd34d" stroke-width="1.9" stroke-linecap="round"/><path d="M12 17l4.2-5.4" stroke="#fcd34d" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="17" r="1.6" fill="#fcd34d"/></svg></div>
+            <div class="tag">05</div><h3>Confidence Router</h3>
+            <p>self-confidence capped by rule downgrades · threshold sweep 0.60–0.90</p>
+          </div>
+          <div class="harrow"><svg width="52" height="24" viewBox="0 0 52 24" fill="none"><path d="M50 12H10M18 5l-9 7 9 7" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <div class="node n-blue">
+            <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" stroke="#93c5fd" stroke-width="1.8" stroke-linejoin="round"/><path d="M18.5 16.5l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z" fill="#93c5fd"/></svg></div>
+            <div class="tag">04</div><h3>LLM Extraction</h3>
+            <p>schema-constrained JSON · classify + summarize · ≤2 retries · redacted input only</p>
+          </div>
+        </div>
+        <div class="evalbar">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none"><path d="M4 19V5M4 19h16" stroke="#7dd3fc" stroke-width="1.9" stroke-linecap="round"/><path d="M8 15l3.4-4.4 3 2.6L19 7.5" stroke="#7dd3fc" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <h3>EVAL HARNESS</h3>
+          <p>gold set n=90 auto-labeled by the generator · field-level P/R/F1 · PII recall &amp; zero-leak ·
+          router miss / catch rate · threshold sweep — every headline number in this cover is measured, reproducible via one command.</p>
+        </div>
+      </div>
+    </main>
+
+    <div class="metrics">
+      <div class="metric"><div class="num g-cyan">92.6%</div><div class="lbl">field-level F1</div><div class="sub">micro avg · 90-doc gold set</div></div>
+      <div class="metric"><div class="num g-green">0</div><div class="lbl">PII leaks in LLM payloads</div><div class="sub">assertion-verified · PASS</div></div>
+      <div class="metric"><div class="num g-violet">100%</div><div class="lbl">redaction recall</div><div class="sub">237/237 assessable registry rows</div></div>
+      <div class="metric"><div class="num g-amber">75.6%</div><div class="lbl">auto-pass rate</div><div class="sub">threshold 0.75 · sweep 0.60–0.90</div></div>
+      <div class="metric"><div class="num g-white">87.8%</div><div class="lbl">doc-type accuracy</div><div class="sub">all 79 text docs correct</div></div>
+    </div>
+
+    <footer>
+      <div class="tech">
+        <span class="tchip">Python 3.12</span><span class="tchip">FastAPI</span><span class="tchip">SQLite</span>
+        <span class="tchip">uv</span><span class="tchip">185 tests</span><span class="tchip">GitHub Actions CI</span>
+      </div>
+      <div class="repo">github.com/UltraRabbit/doc-intelligence-lite</div>
+    </footer>
+  </div>
+</div>
+</body>
+</html>
